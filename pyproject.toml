@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gorget"
-version = "0.1.30"
+version = "0.1.31"
 description = "Source-pipeline tool for RPM package supply-chain trust"
 readme = "README.md"
 requires-python = ">=3.11"
