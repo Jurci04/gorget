@@ -109,6 +109,12 @@ For a single Cargo module without an explicit `name`, the vendor archive contain
 `.cargo/config.toml` after extraction. It redirects registry and Git dependencies
 to the relative `vendor` directory, so an offline build needs no Cargo cache.
 
+For npm packages, Gorget fills `.npm-cache` with `npm ci` for each target
+platform when the module has a `package-lock.json` or `npm-shrinkwrap.json`.
+For a single unnamed module, extract the archive and run
+`npm ci --offline --cache ./vendor`. Gorget uses `npm install` for modules
+without a lockfile.
+
 For pnpm packages, `offline-cache` defaults to true. Gorget reads the exact
 `pnpm@...` version from `package.json` when present. It also reads an exact
 `devEngines.packageManager` pnpm version. If neither field sets an exact

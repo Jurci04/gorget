@@ -28,9 +28,14 @@ class NpmVendor:
         resolved = platforms or _DEFAULT_NPM_PLATFORMS
         cache_dir = module_dir / ".npm-cache"
         cache_dir.mkdir(exist_ok=True)
+        # Use the same lockfile-driven install as an offline npm ci consumer.
+        has_lockfile = any(
+            (module_dir / name).is_file() for name in ("package-lock.json", "npm-shrinkwrap.json")
+        )
+        install_command = "ci" if has_lockfile else "install"
         for platform in resolved:
             cmd = [
-                "npm", "install",
+                "npm", install_command,
                 "--ignore-scripts", "--no-audit", "--no-fund",
                 "--cache", str(cache_dir),
                 "--cpu", platform.cpu,
@@ -40,7 +45,8 @@ class NpmVendor:
             result = PackageManager(module_dir, toolchain, runner=run).run(cmd)
             if result.returncode != 0:
                 raise GorgetTransientError(
-                    f"npm install failed for {platform.cpu}/{platform.os}/{platform.libc} "
+                    f"npm {install_command} failed for "
+                    f"{platform.cpu}/{platform.os}/{platform.libc} "
                     f"in {module_dir}: {result.stderr.strip()}"
                 )
             # Clean node_modules between platform iterations

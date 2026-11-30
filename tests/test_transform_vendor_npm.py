@@ -15,7 +15,9 @@ def _fail(stderr=""):
     return subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=stderr)
 
 
-def test_npm_vendor_runs_install_for_each_default_platform(tmp_path, mocker):
+@pytest.mark.parametrize("lockfile", ["package-lock.json", "npm-shrinkwrap.json"])
+def test_npm_vendor_runs_ci_for_each_default_platform(tmp_path, mocker, lockfile):
+    (tmp_path / lockfile).touch()
     mock_run = mocker.patch("gorget.transform.vendor.npm.run", return_value=_ok())
     result = NpmVendor().vendor(tmp_path)
     cache_dir = tmp_path / ".npm-cache"
@@ -23,7 +25,7 @@ def test_npm_vendor_runs_install_for_each_default_platform(tmp_path, mocker):
     assert mock_run.call_args_list == [
         mocker.call(
             [
-                "npm", "install",
+                "npm", "ci",
                 "--ignore-scripts", "--no-audit", "--no-fund",
                 "--cache", str(cache_dir),
                 "--cpu", "x64", "--os", "linux", "--libc", "glibc",
@@ -32,7 +34,7 @@ def test_npm_vendor_runs_install_for_each_default_platform(tmp_path, mocker):
         ),
         mocker.call(
             [
-                "npm", "install",
+                "npm", "ci",
                 "--ignore-scripts", "--no-audit", "--no-fund",
                 "--cache", str(cache_dir),
                 "--cpu", "arm64", "--os", "linux", "--libc", "glibc",
@@ -43,7 +45,7 @@ def test_npm_vendor_runs_install_for_each_default_platform(tmp_path, mocker):
     assert result == cache_dir
 
 
-def test_npm_vendor_custom_platforms(tmp_path, mocker):
+def test_npm_vendor_runs_install_without_lockfile(tmp_path, mocker):
     mock_run = mocker.patch("gorget.transform.vendor.npm.run", return_value=_ok())
     platforms = [
         VendorPlatform(cpu="s390x", os="linux", libc="glibc"),

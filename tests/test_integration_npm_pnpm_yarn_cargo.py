@@ -107,10 +107,12 @@ transform:
 @pytest.mark.integration
 @requires_git
 @requires_npm
-def test_npm_vendor_produces_cache_archive(tmp_path):
+def test_npm_vendor_cache_supports_offline_ci(tmp_path):
     repo = _make_git_repo(tmp_path, {"package.json": NPM_PACKAGE_JSON})
-    # Generate lockfile
-    subprocess.run(["npm", "install", "--package-lock-only"], cwd=repo, capture_output=True)
+    subprocess.run(
+        ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=repo, capture_output=True, check=True,
+    )
     _run_git(["add", "."], repo)
     _run_git(["commit", "-m", "add lockfile"], repo)
 
@@ -132,6 +134,18 @@ def test_npm_vendor_produces_cache_archive(tmp_path):
         names = tar.getnames()
         # npm cache uses _cacache content-addressable store
         assert any("_cacache" in n for n in names), f"No _cacache in archive: {names[:10]}"
+
+    offline = tmp_path / "offline"
+    shutil.copytree(repo, offline, ignore=shutil.ignore_patterns(".git"))
+    with tarfile.open(archive, "r:bz2") as tar:
+        tar.extractall(offline, filter="data")
+    result = subprocess.run(
+        ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+         "--cache", str(offline / "vendor")],
+        cwd=offline, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (offline / "node_modules" / "is-odd" / "package.json").is_file()
 
 
 # --- pnpm ---
