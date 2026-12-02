@@ -29,9 +29,11 @@ from gorget.util.subprocess_run import run
 
 def _resolve_pnpm_version(
     manifest: dict[str, object], manifest_path: Path, module_dir: Path,
-    toolchain: Sequence[ToolchainEntry],
+    toolchain: Sequence[ToolchainEntry], fallback: str | None = None,
 ) -> str:
-    return resolve_pnpm_version(manifest, manifest_path, module_dir, toolchain, runner=run)
+    return resolve_pnpm_version(
+        manifest, manifest_path, module_dir, toolchain, runner=run, fallback=fallback,
+    )
 
 
 class PnpmVendor:
@@ -95,6 +97,7 @@ class PnpmVendor:
         platforms: Sequence[VendorPlatform] = (),
         metadata_packages: Sequence[str] = (),
         additional_modules: Sequence[Path] = (),
+        package_manager_version: str | None = None,
     ) -> None:
         """Build an offline bundle with the module's pinned pnpm CLI, store,
         and registry metadata. Work from a scratch copy so fetch never edits
@@ -112,13 +115,16 @@ class PnpmVendor:
             raise GorgetConfigError(f"Could not read {manifest_path}: {exc}") from exc
         if not isinstance(manifest, dict):
             raise GorgetConfigError(f"Expected an object in {manifest_path}")
-        pnpm_version = _resolve_pnpm_version(manifest, manifest_path, module_dir, toolchain)
+        pnpm_version = _resolve_pnpm_version(
+            manifest, manifest_path, module_dir, toolchain, package_manager_version,
+        )
         for other in additional_modules:
             other_manifest = other / "package.json"
             if not (other / "pnpm-lock.yaml").is_file():
                 raise GorgetConfigError(f"pnpm offline cache requires pnpm-lock.yaml in {other}")
             version = _resolve_pnpm_version(
                 json.loads(other_manifest.read_text()), other_manifest, other, toolchain,
+                package_manager_version,
             )
             if version != pnpm_version:
                 raise GorgetConfigError(
@@ -194,6 +200,10 @@ class PnpmVendor:
                     toolchain,
                     pnpm_version,
                 )
+            # shortcut: index.db records each file's fetch time, so this archive is
+            # not byte-reproducible, and byte-level timestamp rewriting corrupted
+            # the index (ERR_PNPM_NO_OFFLINE_TARBALL). Revisit if pnpm ships a
+            # canonical store export.
             _remove_project_links(store_dir)
             pack_files(
                 [
@@ -346,12 +356,18 @@ def _node_modules_dirs(module_dir: Path) -> list[Path]:
 
 
 def _remove_project_links(store_dir: Path) -> None:
+    """Drop store entries that pin the checkout path."""
     for projects_dir in store_dir.glob("v*/projects"):
         shutil.rmtree(projects_dir, ignore_errors=True)
 
 
 def _normalize_store(store_dir: Path) -> None:
-    """Remove checkout-specific metadata and timestamps from pnpm's store."""
+    """Remove checkout-specific metadata and timestamps from pnpm's store.
+
+    Store-only archives keep this, matching the published hashes of existing
+    packages. The offline cache does not: the byte-level rewrite below corrupted
+    pnpm 12's index and made the bundled cache fail its offline install.
+    """
     _remove_project_links(store_dir)
 
     for database in store_dir.glob("v*/index.db"):

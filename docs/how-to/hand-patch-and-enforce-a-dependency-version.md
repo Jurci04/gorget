@@ -137,7 +137,10 @@ a package-wide constraint crosses a dependency major version.
 pnpm bumps use the project's exact `packageManager` declaration and share CLI
 setup with offline vendoring. When upstream omits that declaration, set
 `package-manager-version` on the bump to an exact fallback version; Gorget
-records it in Source0 and preserves any upstream declaration.
+records it in Source0 and preserves any upstream declaration. For a module that
+only needs offline caching, set `package-manager-version` on the vendor step
+instead: it selects the same pnpm CLI without editing `package.json`, keeping a
+frozen lockfile valid.
 
 Cargo bumps update registry requirements across the workspace root and declared
 members before resolving `Cargo.lock`. Inline-table features, renamed crates and
