@@ -173,6 +173,23 @@ def test_build_pipeline_spec_vendor_multi_submodule():
     assert vendor_step.archive_name == "example-vendor.tar.gz"
 
 
+def test_pnpm_vendor_accepts_a_package_manager_version_fallback():
+    spec = parse_pipeline_spec(
+        {
+            "transform": [
+                {
+                    "type": "vendor",
+                    "ecosystem": "pnpm",
+                    "package-manager-version": "12.23.0",
+                }
+            ]
+        }
+    )
+    step = spec.transform.steps[0]
+    assert isinstance(step, VendorStep)
+    assert step.package_manager_version == "12.23.0"
+
+
 def test_gradle_vendor_task_defaults_and_parses():
     default_spec = parse_pipeline_spec({"transform": [{"type": "vendor", "ecosystem": "gradle"}]})
     assert default_spec.transform.steps[0].task == "build"

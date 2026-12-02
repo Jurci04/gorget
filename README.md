@@ -118,7 +118,9 @@ without a lockfile.
 For pnpm packages, `offline-cache` defaults to true. Gorget reads the exact
 `pnpm@...` version from `package.json` when present. It also reads an exact
 `devEngines.packageManager` pnpm version. If neither field sets an exact
-version, Gorget uses the configured pnpm executable. Gorget bundles that CLI
+version, Gorget uses the step's `package-manager-version` fallback without
+rewriting `package.json`, then the configured pnpm executable. Gorget bundles
+that CLI
 with a working `.bin/pnpm` shim, `.pnpm-store`, and `.pnpm-cache`. It adds full
 registry metadata for names in `metadata-packages:` when absent from pnpm's
 install-generated cache. A frozen lockfile gives pnpm exact versions and

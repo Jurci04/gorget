@@ -157,6 +157,10 @@ def test_shared_offline_cache_contains_every_module_and_platform(tmp_path, mocke
     import json
     import tarfile
 
+    from gorget.transform.vendor import pnpm as pnpm_module
+
+    normalize = mocker.spy(pnpm_module, "_remove_project_links")
+    normalize_store = mocker.spy(pnpm_module, "_normalize_store")
     modules = [tmp_path / "ui", tmp_path / "legacy-ui"]
     for module in modules:
         module.mkdir()
@@ -198,6 +202,39 @@ def test_shared_offline_cache_contains_every_module_and_platform(tmp_path, mocke
         assert not any("/projects/" in name for name in tar.getnames())
         tar.extractall(tmp_path / "extracted", filter="data")
     assert all(not (module / "node_modules").exists() for module in modules)
+    normalize.assert_called_once()
+    normalize_store.assert_not_called()
+
+
+def test_offline_cache_falls_back_to_the_step_pnpm_version(tmp_path, mocker):
+    import json
+
+    module = tmp_path / "ui"
+    module.mkdir()
+    # Upstream declares no packageManager, so the cache step supplies the version.
+    (module / "package.json").write_text(json.dumps({"name": "ui"}))
+    (module / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    commands = []
+
+    def run(command, cwd=None, **kwargs):
+        commands.append(command)
+        if command[:2] == ["npm", "install"]:
+            prefix = Path(command[command.index("--prefix") + 1])
+            binary = prefix / "node_modules/pnpm/bin/pnpm.mjs"
+            binary.parent.mkdir(parents=True)
+            binary.write_text("// pnpm")
+            (prefix / "node_modules/.bin").mkdir()
+            return _ok(command)
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(command, 0, "12.23.0\n", "")
+        return _ok(command)
+
+    mocker.patch("gorget.transform.vendor.pnpm.run", side_effect=run)
+    PnpmVendor().offline_cache(
+        module, tmp_path / "cache.tar.gz", package_manager_version="12.23.0",
+    )
+    assert ["pnpm", "--version"] not in commands
+    assert "pnpm@12.23.0" in commands[0]
 
 
 def test_shared_offline_cache_rejects_different_pnpm_versions(tmp_path, mocker):

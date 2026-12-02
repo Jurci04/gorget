@@ -79,6 +79,7 @@ class VendorHandler:
                     step.platforms or (),
                     step.metadata_packages,
                     additional_modules=[ctx.source_dir / m.path for m in step.modules[1:]],
+                    package_manager_version=step.package_manager_version,
                 )
             artifact = build_derived_artifact(
                 archive_path, archive_name, "vendor:pnpm offline-cache", ctx.dry_run
@@ -93,6 +94,11 @@ class VendorHandler:
             raise GorgetConfigError(
                 "metadata-packages requires pnpm offline-cache; "
                 "remove it or set offline-cache: true"
+            )
+        if step.package_manager_version is not None:
+            raise GorgetConfigError(
+                "package-manager-version requires pnpm offline-cache; "
+                "remove it or leave offline-cache enabled"
             )
 
         vendor_source_dir: Path | None = None
@@ -182,6 +188,8 @@ class VendorHandler:
     def _validate_build_options(step: VendorStep, ctx: VendorRunContext, archive_name: str) -> None:
         if step.max_workers is not None and step.ecosystem != "gradle":
             raise GorgetConfigError("max-workers is only supported for ecosystem: gradle")
+        if step.package_manager_version is not None and step.ecosystem != "pnpm":
+            raise GorgetConfigError("package-manager-version is only supported for pnpm")
         validate_max_workers(step.max_workers)
         if step.outputs and step.ecosystem not in ("gradle", "maven"):
             raise GorgetConfigError("vendor outputs are only supported for gradle or maven")

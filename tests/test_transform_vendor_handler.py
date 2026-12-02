@@ -485,3 +485,23 @@ def test_yarn_vendor_syncs_lock_and_config_but_keeps_cache_separate(tmp_path, mo
 def test_pnpm_offline_cache_rejects_empty_module_list(tmp_path):
     with pytest.raises(GorgetConfigError, match="at least one module"):
         VendorHandler().run(VendorStep(ecosystem="pnpm", modules=[]), make_ctx(tmp_path))
+
+
+def test_package_manager_version_rejects_non_pnpm_vendoring(tmp_path):
+    with pytest.raises(GorgetConfigError, match="only supported for pnpm"):
+        VendorHandler().run(
+            VendorStep(ecosystem="npm", package_manager_version="12.23.0"),
+            make_ctx(tmp_path),
+        )
+
+
+def test_package_manager_version_requires_the_pnpm_offline_cache(tmp_path):
+    with pytest.raises(GorgetConfigError, match="requires pnpm offline-cache"):
+        VendorHandler().run(
+            VendorStep(
+                ecosystem="pnpm",
+                offline_cache=False,
+                package_manager_version="12.23.0",
+            ),
+            make_ctx(tmp_path),
+        )

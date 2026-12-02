@@ -121,6 +121,9 @@ class VendorStep:
     # pnpm-only full registry packuments the offline build needs but the frozen
     # install may not fetch. Names use npm syntax, including package scopes.
     metadata_packages: list[str] = field(default_factory=list)
+    # pnpm-only fallback for the offline cache when a module's package.json
+    # omits an exact packageManager declaration.
+    package_manager_version: str | None = None
 
 
 FetchStep = SpecUpdateStep | SpecSourceStep | UrlStep | GitStep
