@@ -29,6 +29,7 @@ def resolve_vendored_modules(
         VendoredModule(
             ecosystem=step.ecosystem,
             path=source_dir / module.path,
+            relative_path=module.path,
             use_workspace=module.use_workspace,
             toolchain=tuple(toolchain),
         )

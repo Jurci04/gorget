@@ -5,11 +5,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from semantic_version import Version
+
 from gorget.config.schema import VendorConstraintEntry
 from gorget.dependencies import read_inventory
+from gorget.dependencies.js_updates import js_target, version_floor
 from gorget.exceptions import GorgetConfigError
 from gorget.policy.base import CheckResult, VendoredModule
 from gorget.util.subprocess_run import run
+from gorget.util.version import satisfies_constraint
 
 
 def _resolve_version(ecosystem: str, module_dir: Path, package: str) -> str | None:
@@ -50,11 +54,24 @@ def check_vendor_constraints(
 ) -> list[CheckResult]:
     results = []
     for entry in entries:
-        matching = [m for m in modules if m.ecosystem == entry.ecosystem]
+        name, branch = (
+            js_target(entry.package) if entry.ecosystem in ("npm", "pnpm", "yarn")
+            else (entry.package, None)
+        )
+        if branch is not None and not branch.match(version_floor(entry.version)):
+            raise GorgetConfigError(f"{entry.version} is outside {entry.package}'s range")
+
+        module_path = Path(entry.module) if entry.module is not None else None
+        matching = [
+            module for module in modules
+            if module.ecosystem == entry.ecosystem
+            and (module_path is None or Path(module.relative_path) == module_path)
+        ]
         if not matching:
+            scope = f" for module {entry.module!r}" if entry.module is not None else ""
             raise GorgetConfigError(
                 f"policy vendor-constraints references ecosystem {entry.ecosystem!r} for "
-                f"package {entry.package!r}, but no {entry.ecosystem!r} vendor step was "
+                f"package {entry.package!r}, but no {entry.ecosystem!r} vendor step{scope} was "
                 f"found in fetch:/transform:"
             )
 
@@ -62,15 +79,19 @@ def check_vendor_constraints(
             inventory = read_inventory(
                 entry.ecosystem,
                 module.path,
-                [entry.package],
+                [name],
                 runner=run,
                 toolchain=module.toolchain,
                 use_workspace=module.use_workspace,
             )
-            copies = inventory.find(entry.package)
-            failures = inventory.violations(entry.package, entry.version)
-            actual = copies[0].version if copies else None
-            if actual is None:
+            copies = inventory.find(name)
+            if branch is not None:
+                copies = tuple(copy for copy in copies if branch.match(Version(copy.version)))
+            failures = [
+                copy for copy in copies if not satisfies_constraint(copy.version, entry.version)
+            ]
+            # A removed dependency branch no longer needs its floor.
+            if not copies and branch is None:
                 results.append(
                     CheckResult(
                         type="vendor-constraints",

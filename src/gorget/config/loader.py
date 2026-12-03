@@ -8,7 +8,9 @@ has to reason about `${...}` tokens.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from pathlib import Path
+from typing import get_args
 
 import yaml
 
@@ -20,6 +22,7 @@ from gorget.config.schema import (
     VERIFY_STEP_TYPES,
     AcceptedChecksumEntry,
     AcceptedChecksumsSection,
+    DependencyEcosystem,
     FetchStep,
     LicenseComplianceSection,
     MacroSubstitution,
@@ -60,13 +63,30 @@ _KNOWN_TOP_LEVEL_KEYS = {
 }
 
 
-def load_yaml(path: Path) -> dict:
+class _DependencyLoader(yaml.SafeLoader):
+    def compose_mapping_node(self, anchor) -> yaml.MappingNode:
+        # Check explicit keys before YAML merge keys are expanded.
+        node = super().compose_mapping_node(anchor)
+        keys: set[tuple[str, str]] = set()
+        for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            key = (key_node.tag, key_node.value)
+            if key in keys:
+                raise yaml.MarkedYAMLError(
+                    problem=f"duplicate key {key_node.value!r}", problem_mark=key_node.start_mark
+                )
+            keys.add(key)
+        return node
+
+
+def load_yaml(path: Path, *, loader: type[yaml.SafeLoader] = yaml.SafeLoader) -> dict:
     try:
         text = path.read_text()
     except OSError as exc:
         raise GorgetConfigError(f"Could not read pipeline YAML {path}: {exc}") from exc
     try:
-        raw = yaml.safe_load(text)
+        raw = yaml.load(text, Loader=loader)
     except yaml.YAMLError as exc:
         raise GorgetConfigError(f"Invalid YAML in {path}: {exc}") from exc
     if raw is None:
@@ -102,25 +122,13 @@ def _parse_fetch_step(raw_step: object) -> FetchStep:
         raise GorgetConfigError(f"Invalid {step_type} fetch step: {exc}") from exc
 
 
-def _vendor_bump_pin(
-    raw_pin: object, source: str, *, module: str | None = None
-) -> VendorBumpEntry | None:
-    """Validate one pin, from inline `pins` or a `deps` entry.
-
-    In a `deps` file each entry's optional `module` key selects the step and is
-    not a pin field; another module's entries return None.
-    """
+def _pin_fields(raw_pin: object, source: str) -> dict:
     if not isinstance(raw_pin, dict):
         raise GorgetConfigError(f"{source} has a non-mapping pin: {raw_pin!r}")
-    pin = _snake_case_keys(raw_pin)
-    if module is not None:
-        entry_module = pin.pop("module", ".")
-        if not isinstance(entry_module, str):
-            raise GorgetConfigError(
-                f"{source} pin {pin.get('dependency')!r} has a non-string module: {entry_module!r}"
-            )
-        if entry_module != module:
-            return None
+    return _snake_case_keys(raw_pin)
+
+
+def _vendor_bump_pin(pin: dict, source: str) -> VendorBumpEntry:
     if not isinstance(pin.get("version"), str):
         raise GorgetConfigError(
             f"{source} pin {pin.get('dependency')!r} needs a string version, "
@@ -130,6 +138,39 @@ def _vendor_bump_pin(
         return VendorBumpEntry(**pin)
     except TypeError as exc:
         raise GorgetConfigError(f"{source} has an invalid pin: {exc}") from exc
+
+
+def _load_dependency_file(deps: object, config_dir: Path | None, source: str) -> dict:
+    if not isinstance(deps, str) or not deps:
+        raise GorgetConfigError(f"{source} deps must be a file name, got {deps!r}")
+    if config_dir is None:
+        raise GorgetConfigError(
+            f"{source} deps {deps!r} needs the pipeline file path to resolve it"
+        )
+    return load_yaml(config_dir / deps, loader=_DependencyLoader)
+
+
+def _dependency_pins(
+    dependency_file: dict, ecosystem: str | None, source: str, *, module: str | None = None
+) -> Iterator[tuple[VendorBumpEntry, str, str | None]]:
+    entries = dependency_file.get(ecosystem)
+    if not isinstance(entries, list):
+        raise GorgetConfigError(f"{source} has no {ecosystem!r} list")
+    for entry in entries:
+        pin = _pin_fields(entry, source)
+        entry_module = pin.pop("module", ".")
+        if not isinstance(entry_module, str):
+            raise GorgetConfigError(
+                f"{source} pin {pin.get('dependency')!r} has a non-string module: {entry_module!r}"
+            )
+        if module is not None and Path(entry_module) != Path(module):
+            continue
+        reason = pin.pop("reason", None)
+        if reason is not None and not isinstance(reason, str):
+            raise GorgetConfigError(
+                f"{source} pin {pin.get('dependency')!r} has a non-string reason"
+            )
+        yield _vendor_bump_pin(pin, source), entry_module, reason
 
 
 def _parse_vendor_bump_pins(step: dict, config_dir: Path | None) -> None:
@@ -142,27 +183,20 @@ def _parse_vendor_bump_pins(step: dict, config_dir: Path | None) -> None:
     if "pins" in step:
         if "deps" in step:
             raise GorgetConfigError("vendor-bump accepts either pins or deps, not both")
-        step["pins"] = [_vendor_bump_pin(pin, "vendor-bump step") for pin in step["pins"]]
+        source = "vendor-bump step"
+        step["pins"] = [_vendor_bump_pin(_pin_fields(pin, source), source) for pin in step["pins"]]
         return
     if "deps" not in step:
         return
     deps = step.pop("deps")
-    if not isinstance(deps, str):
-        raise GorgetConfigError(f"vendor-bump deps must be a file name, got {deps!r}")
-    if config_dir is None:
-        raise GorgetConfigError(
-            f"vendor-bump deps {deps!r} needs the pipeline file path to resolve it"
-        )
     modules = step.get("modules", [VendorModule(path=".")])
     if len(modules) != 1:
         raise GorgetConfigError("vendor-bump deps requires exactly one module")
-    ecosystem = step.get("ecosystem")
-    entries = load_yaml(config_dir / deps).get(ecosystem)
-    if not isinstance(entries, list):
-        raise GorgetConfigError(f"Dependency file {deps} has no {ecosystem!r} list")
-    source = f"Dependency file {deps}"
-    pins = [_vendor_bump_pin(entry, source, module=modules[0].path) for entry in entries]
-    step["pins"] = [pin for pin in pins if pin is not None]
+    dependency_file = _load_dependency_file(deps, config_dir, "vendor-bump")
+    pins = _dependency_pins(
+        dependency_file, step.get("ecosystem"), f"Dependency file {deps}", module=modules[0].path
+    )
+    step["pins"] = [pin for pin, _, _ in pins]
 
 
 def _parse_transform_step(
@@ -252,17 +286,46 @@ def _parse_vendor_constraint_entry(raw_entry: object) -> VendorConstraintEntry:
         raise GorgetConfigError(f"Invalid vendor-constraints entry: {exc}") from exc
 
 
-def _parse_policy_section(raw: dict) -> PolicySection:
+def _parse_vendor_constraints(
+    raw_constraints: object, config_dir: Path | None
+) -> list[VendorConstraintEntry]:
+    if isinstance(raw_constraints, list):
+        return [_parse_vendor_constraint_entry(entry) for entry in raw_constraints]
+    if not isinstance(raw_constraints, dict) or raw_constraints.keys() != {"deps"}:
+        raise GorgetConfigError(
+            "'policy.vendor-constraints' must be a list of entries or a mapping with 'deps'"
+        )
+
+    deps = raw_constraints["deps"]
+    dependency_file = _load_dependency_file(deps, config_dir, "policy.vendor-constraints")
+    source = f"Dependency file {deps}"
+    constraints: list[VendorConstraintEntry] = []
+    for ecosystem in dependency_file:
+        if ecosystem not in get_args(DependencyEcosystem):
+            raise GorgetConfigError(f"{source} has unsupported ecosystem {ecosystem!r}")
+        constraints.extend(
+            VendorConstraintEntry(
+                package=pin.dependency,
+                ecosystem=ecosystem,
+                version=pin.version,
+                reason=reason or f"defined in {deps}",
+                module=module,
+            )
+            for pin, module, reason in _dependency_pins(dependency_file, ecosystem, source)
+        )
+    if not constraints:
+        raise GorgetConfigError(f"{source} has no dependency floors")
+    return constraints
+
+
+def _parse_policy_section(raw: dict, config_dir: Path | None) -> PolicySection:
     raw_policy = raw.get("policy", {})
     if not isinstance(raw_policy, dict):
         raise GorgetConfigError("The 'policy' section must be a mapping")
 
-    raw_vendor_constraints = raw_policy.get("vendor-constraints", [])
-    if not isinstance(raw_vendor_constraints, list):
-        raise GorgetConfigError("'policy.vendor-constraints' must be a list of entries")
-    vendor_constraints = [
-        _parse_vendor_constraint_entry(entry) for entry in raw_vendor_constraints
-    ]
+    vendor_constraints = _parse_vendor_constraints(
+        raw_policy.get("vendor-constraints", []), config_dir
+    )
 
     raw_license_compliance = raw_policy.get("license-compliance", {})
     if not isinstance(raw_license_compliance, dict):
@@ -360,7 +423,7 @@ def parse_pipeline_spec(raw: dict, *, config_dir: Path | None = None) -> Pipelin
         transform=TransformSection(steps=transform_steps),
         toolchain=ToolchainSection(entries=toolchain_entries),
         verify=VerifySection(steps=verify_steps),
-        policy=_parse_policy_section(raw),
+        policy=_parse_policy_section(raw, config_dir),
         patches=_parse_list_section(raw, "patches", PatchesSection, "entries"),
         post=PostSection(steps=post_steps),
         publish=_parse_publish_section(raw),
