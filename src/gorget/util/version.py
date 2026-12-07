@@ -1,13 +1,14 @@
-"""Minimum-version comparison for vendor-bump/policy vendor-constraints.
-
-Deliberately not a full semver implementation -- no pre-release ordering, no
-build-metadata semantics. Good enough for "is this CVE-fix version present,"
-which is all minimum-version gating actually needs.
-"""
+"""Minimum-version comparison for vendor-bump/policy vendor-constraints."""
 
 from __future__ import annotations
 
 import re
+
+from semantic_version import Version
+
+from gorget.exceptions import GorgetConfigError
+
+_NUMERIC_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 
 
 def rpm_version(version: str) -> str:
@@ -35,8 +36,25 @@ def _parse(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split(".") if part.isdigit())
 
 
-def meets_minimum(actual: str, minimum: str) -> bool:
-    """True if `actual` >= `minimum`, compared component-wise numerically."""
+def _as_semver(version: str) -> Version:
+    dots = version.count(".")
+    if dots < 2 and _NUMERIC_VERSION.fullmatch(version):
+        version += ".0" * (2 - dots)
+    return Version(version)
+
+
+def meets_minimum(actual: str, minimum: str, *, semver: bool = True) -> bool:
+    """True if `actual` >= `minimum` by SemVer or legacy numeric comparison."""
+    if semver:
+        resolved, floor = actual.lstrip("vV"), minimum.lstrip("vV")
+        if not (_NUMERIC_VERSION.fullmatch(resolved) and _NUMERIC_VERSION.fullmatch(floor)):
+            try:
+                return _as_semver(resolved) >= _as_semver(floor)
+            except ValueError as exc:
+                raise GorgetConfigError(
+                    f"Invalid version or floor: {actual!r}, {minimum!r} (expected SemVer)"
+                ) from exc
+
     actual_parts = _parse(actual)
     minimum_parts = _parse(minimum)
     length = max(len(actual_parts), len(minimum_parts))
@@ -56,7 +74,7 @@ def matches_prefix(actual: str, prefix: str) -> bool:
     return actual_parts[: len(prefix_parts)] == prefix_parts
 
 
-def satisfies_constraint(actual: str, constraint: str) -> bool:
+def satisfies_constraint(actual: str, constraint: str, *, semver: bool = True) -> bool:
     """True if `actual` satisfies `constraint`.
 
     Plain version ("0.39.0") checks >= (minimum) with no upper bound.
@@ -69,11 +87,11 @@ def satisfies_constraint(actual: str, constraint: str) -> bool:
     """
     if constraint.startswith("~"):
         floor = constraint[1:]
-        if not meets_minimum(actual, floor):
+        if not meets_minimum(actual, floor, semver=semver):
             return False
         floor_parts = _parse(floor)
         actual_parts = _parse(actual)
         # 1-component floor (~4) caps at the major; otherwise cap at the minor.
         series = 1 if len(floor_parts) == 1 else 2
         return actual_parts[:series] == floor_parts[:series]
-    return meets_minimum(actual, constraint)
+    return meets_minimum(actual, constraint, semver=semver)

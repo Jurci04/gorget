@@ -45,8 +45,10 @@ class DependencyInventory:
         return tuple(copy for copy in self.copies if copy.name == name)
 
     def violations(self, name: str, constraint: str) -> tuple[DependencyCopy, ...]:
+        semver = self.ecosystem != "maven"
         return tuple(
-            copy for copy in self.find(name) if not satisfies_constraint(copy.version, constraint)
+            copy for copy in self.find(name)
+            if not satisfies_constraint(copy.version, constraint, semver=semver)
         )
 
     def provides(self, *, production: bool = False) -> set[tuple[str, str]]:
