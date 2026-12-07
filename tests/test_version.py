@@ -1,5 +1,6 @@
 import pytest
 
+from gorget.exceptions import GorgetConfigError
 from gorget.util.version import meets_minimum, rpm_version
 
 
@@ -45,16 +46,33 @@ def test_meets_minimum_go_v_prefix():
 def test_meets_minimum_different_component_counts():
     assert meets_minimum("2.17", "2.17.0") is True
     assert meets_minimum("2.17.0.1", "2.17.0") is True
+    assert meets_minimum("2.17.0.1", "2.17.0.2") is False
 
 
-def test_meets_minimum_strips_prerelease_suffix():
-    # Pre-release ordering isn't modeled -- the base release is compared.
-    assert meets_minimum("2.17.5-beta.1", "2.17.5") is True
-    assert meets_minimum("2.17.4-beta.1", "2.17.5") is False
+@pytest.mark.parametrize("actual, floor, expected", [
+    ("2.17.5-beta.1", "2.17.5", False),
+    ("2.17.0-beta.1", "2.17", False),
+    ("2.17.5-beta.1", "2.17.5-beta.2", False),
+    ("2.17.5-beta.2", "2.17.5-beta.2", True),
+    ("2.17.5", "2.17.5-beta.2", True),
+    ("v0.0.0-20250101000000-111111111111", "v0.0.0-20250201000000-222222222222", False),
+])
+def test_meets_minimum_orders_prereleases(actual, floor, expected):
+    assert meets_minimum(actual, floor) is expected
 
 
 def test_meets_minimum_strips_build_metadata():
-    assert meets_minimum("2.17.5+build123", "2.17.5") is True
+    assert meets_minimum("2.17.5+build123", "2.17.5+build456") is True
+
+
+@pytest.mark.parametrize("actual, floor", [
+    ("1.2.3.Final", "1.2.3"),
+    ("1.2.3", "1.2.3.Final"),
+    ("1.2.3.Final", "1.2.3.0"),
+])
+def test_meets_minimum_rejects_non_semver_qualifiers(actual, floor):
+    with pytest.raises(GorgetConfigError, match="Invalid version or floor"):
+        meets_minimum(actual, floor)
 
 
 # --- satisfies_constraint: plain (>=) and npm-style tilde ---
@@ -70,6 +88,7 @@ def test_satisfies_plain_is_minimum_no_upper_bound():
 def test_satisfies_tilde_enforces_floor_within_series():
     # The CVE case: 3.1.2 must NOT satisfy ~3.1.5 (below patched floor).
     assert satisfies_constraint("3.1.2", "~3.1.5") is False
+    assert satisfies_constraint("3.1.5-beta.1", "~3.1.5") is False
     assert satisfies_constraint("3.1.5", "~3.1.5") is True
     assert satisfies_constraint("3.1.9", "~3.1.5") is True
 

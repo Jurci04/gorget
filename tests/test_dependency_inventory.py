@@ -70,6 +70,13 @@ def test_prefix_constraints_check_newer_copies_as_well_as_the_oldest():
     assert inventory.violations("foo", "~1.2")[0].location == "second"
 
 
+def test_maven_inventory_retains_numeric_version_comparison():
+    inventory = DependencyInventory(
+        "maven", Path("."), (DependencyCopy("org.example:foo", "1.2.3-SNAPSHOT", "tree"),),
+    )
+    assert not inventory.violations("org.example:foo", "1.2.3")
+
+
 def test_classic_yarn_retains_two_descriptors_with_the_same_version(tmp_path):
     (tmp_path / "yarn.lock").write_text(
         'foo@^1.0:\n  version "1.2.3"\nfoo@~1.2:\n  version "1.2.3"\n'
