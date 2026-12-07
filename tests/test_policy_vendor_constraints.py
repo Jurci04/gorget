@@ -3,10 +3,12 @@ import subprocess
 
 import pytest
 
-from gorget.config.schema import VendorConstraintEntry
+from gorget.config.loader import parse_pipeline_spec
+from gorget.config.schema import VendorConstraintEntry, VendorModule, VendorStep
 from gorget.exceptions import GorgetConfigError
 from gorget.policy.base import VendoredModule
 from gorget.policy.vendor_constraints import check_vendor_constraints
+from gorget.transform.vendor.base import resolve_vendored_modules
 
 
 def _ok(stdout=""):
@@ -144,6 +146,30 @@ def test_cargo_constraint_fails_when_not_found(tmp_path):
     assert results[0].status == "failed"
 
 
+def test_shared_policy_floor_checks_only_the_declared_module(tmp_path):
+    (tmp_path / "deps.yaml").write_text(
+        "cargo: [{dependency: tokio, version: '1.38.1', module: server}]\n"
+    )
+    spec = parse_pipeline_spec(
+        {"policy": {"vendor-constraints": {"deps": "deps.yaml"}}}, config_dir=tmp_path
+    )
+    vendor = VendorStep(
+        ecosystem="cargo", modules=[VendorModule(path="./server/"), VendorModule(path=".")]
+    )
+    modules = list(resolve_vendored_modules(vendor, tmp_path))
+    for path, version in ((tmp_path, "1.40.0"), (tmp_path / "server", "1.30.0")):
+        path.mkdir(exist_ok=True)
+        (path / "Cargo.lock").write_text(f'[[package]]\nname = "tokio"\nversion = "{version}"\n')
+
+    constraints = spec.policy.vendor_constraints
+    assert [r.status for r in check_vendor_constraints(constraints, modules)] == ["failed"]
+    with pytest.raises(GorgetConfigError, match="module 'server'"):
+        check_vendor_constraints(constraints, modules[1:])
+
+    inline = make_entry(package="tokio", ecosystem="cargo", version="1.38.1")
+    assert [r.status for r in check_vendor_constraints([inline], modules)] == ["failed", "passed"]
+
+
 # --- Maven ---
 
 
@@ -236,6 +262,41 @@ def test_pnpm_constraint_rejects_old_snapshot(tmp_path):
     entry = make_entry(package="foo", ecosystem="pnpm", version="2.0.0")
     results = check_vendor_constraints([entry], [VendoredModule(ecosystem="pnpm", path=tmp_path)])
     assert results[0].status == "failed"
+
+
+@pytest.mark.parametrize(
+    ("versions", "expected"),
+    [
+        (["1.2.1", "0.9.0", "2.0.0"], "passed"),
+        (["1.2.1", "1.1.0", "2.0.0"], "failed"),
+        (["2.0.0"], "passed"),
+    ],
+)
+def test_shared_javascript_floor_checks_only_the_selected_branch(tmp_path, versions, expected):
+    (tmp_path / "deps.yaml").write_text(
+        "pnpm: [{dependency: '@example/foo@^1', version: '1.2.0'}]\n"
+    )
+    spec = parse_pipeline_spec(
+        {"policy": {"vendor-constraints": {"deps": "deps.yaml"}}}, config_dir=tmp_path
+    )
+    (tmp_path / "pnpm-lock.yaml").write_text(
+        "snapshots:\n" + "".join(f"  '@example/foo@{version}': {{}}\n" for version in versions)
+    )
+
+    modules = [VendoredModule(ecosystem="pnpm", path=tmp_path)]
+    result, = check_vendor_constraints(spec.policy.vendor_constraints, modules)
+    assert result.status == expected
+    assert result.target == "@example/foo@^1"
+    if expected == "failed":
+        assert "@example/foo@1.1.0=1.1.0" in result.reason
+
+
+def test_javascript_floor_must_be_in_the_selected_branch(tmp_path):
+    entry = make_entry(package="foo@^1", ecosystem="pnpm", version="2.0.0")
+    modules = [VendoredModule(ecosystem="pnpm", path=tmp_path)]
+
+    with pytest.raises(GorgetConfigError, match=r"2\.0\.0 is outside foo@\^1's range"):
+        check_vendor_constraints([entry], modules)
 
 
 def test_npm_v1_constraint_rejects_old_nested_copy(tmp_path):

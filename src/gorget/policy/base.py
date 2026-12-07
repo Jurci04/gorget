@@ -34,5 +34,6 @@ class CheckResult:
 class VendoredModule:
     ecosystem: str
     path: Path
+    relative_path: str = "."
     use_workspace: bool = True
     toolchain: tuple[ToolchainEntry, ...] = ()

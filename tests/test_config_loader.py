@@ -248,15 +248,18 @@ def test_transform_vendor_bump_then_vendor_sequencing():
     assert spec.toolchain.entries == [ToolchainEntry(name="go", version="1.22.0")]
 
 
-def test_transform_vendor_bump_deps_selects_ecosystem_and_module(tmp_path):
+def test_vendor_bump_and_policy_share_dependency_floors(tmp_path):
     (tmp_path / "example.dependencies.yaml").write_text(
         """\
 go:
-  - dependency: golang.org/x/net
+  - &root
+    dependency: golang.org/x/net
     version: 0.23.0
-  - dependency: golang.org/x/text
+  - <<: *root
+    dependency: golang.org/x/text
     version: 0.39.0
     module: examples/sub
+    reason: security fix
 pnpm:
   - dependency: follow-redirects
     version: 1.16.2
@@ -272,7 +275,10 @@ transform:
   - type: vendor-bump
     ecosystem: go
     modules:
-      - path: examples/sub
+      - path: ./examples/sub/
+    deps: example.dependencies.yaml
+policy:
+  vendor-constraints:
     deps: example.dependencies.yaml
 """
     )
@@ -283,6 +289,54 @@ transform:
     assert isinstance(root, VendorBumpStep) and isinstance(sub, VendorBumpStep)
     assert [(pin.dependency, pin.version) for pin in root.pins] == [("golang.org/x/net", "0.23.0")]
     assert [(pin.dependency, pin.version) for pin in sub.pins] == [("golang.org/x/text", "0.39.0")]
+    constraints = spec.policy.vendor_constraints
+    assert [(c.ecosystem, c.module, c.package, c.version) for c in constraints] == [
+        ("go", ".", "golang.org/x/net", "0.23.0"),
+        ("go", "examples/sub", "golang.org/x/text", "0.39.0"),
+        ("pnpm", ".", "follow-redirects", "1.16.2"),
+    ]
+    assert constraints[1].reason == "security fix"
+    assert "example.dependencies.yaml" in constraints[0].reason
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("go: []\n", "has no dependency floors"),
+        ("golang: []\n", "unsupported ecosystem"),
+        ("go: not-a-list\n", "has no 'go' list"),
+        ("go: [{dependency: x, version: '1.0.0', reason: 42}]\n", "non-string reason"),
+    ],
+)
+def test_policy_rejects_invalid_dependency_file(tmp_path, contents, message):
+    (tmp_path / "example.dependencies.yaml").write_text(contents)
+
+    with pytest.raises(GorgetConfigError, match=message):
+        parse_pipeline_spec(
+            {"policy": {"vendor-constraints": {"deps": "example.dependencies.yaml"}}},
+            config_dir=tmp_path,
+        )
+
+
+@pytest.mark.parametrize(
+    "pipeline",
+    [
+        {"transform": [{"type": "vendor-bump", "ecosystem": "go", "deps": "deps.yaml"}]},
+        {"policy": {"vendor-constraints": {"deps": "deps.yaml"}}},
+    ],
+)
+@pytest.mark.parametrize(
+    ("contents", "key"),
+    [
+        ("go: [{dependency: x, version: '1.2.0'}]\ngo: []\n", "go"),
+        ("go: [{dependency: x, version: '1.2.0', version: '1.0.0'}]\n", "version"),
+    ],
+)
+def test_dependency_file_rejects_duplicate_keys(tmp_path, pipeline, contents, key):
+    (tmp_path / "deps.yaml").write_text(contents)
+
+    with pytest.raises(GorgetConfigError, match=f"duplicate key '{key}'"):
+        parse_pipeline_spec(pipeline, config_dir=tmp_path)
 
 
 def test_transform_vendor_bump_rejects_pins_with_deps(tmp_path):

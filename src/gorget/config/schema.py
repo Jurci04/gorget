@@ -166,6 +166,9 @@ class PackStep:
     output: str
 
 
+DependencyEcosystem = Literal["go", "npm", "pnpm", "yarn", "cargo", "maven"]
+
+
 @dataclass(frozen=True, kw_only=True)
 class VendorBumpEntry:
     dependency: str
@@ -175,7 +178,7 @@ class VendorBumpEntry:
 @dataclass(frozen=True, kw_only=True)
 class VendorBumpStep:
     type: Literal["vendor-bump"] = "vendor-bump"
-    ecosystem: Literal["go", "npm", "pnpm", "yarn", "cargo", "maven"]
+    ecosystem: DependencyEcosystem
     pins: list[VendorBumpEntry] = field(default_factory=list)
     # pnpm-only fallback when upstream omits an exact packageManager declaration.
     package_manager_version: str | None = None
@@ -279,10 +282,11 @@ class AcceptedChecksumsSection:
 @dataclass(frozen=True, kw_only=True)
 class VendorConstraintEntry:
     package: str
-    ecosystem: Literal["go", "npm", "pnpm", "yarn", "cargo", "maven"]
-    # Minimum version -- "at least this version," same semantics as vendor-bump.
+    ecosystem: DependencyEcosystem
+    # Minimum or same-series cap, with the same semantics as vendor-bump.
     version: str
     reason: str
+    module: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

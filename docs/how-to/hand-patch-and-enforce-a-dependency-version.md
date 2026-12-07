@@ -192,6 +192,24 @@ on this section, and
 [`policy-demo`](../../examples/policy-demo/) for a runnable simulation of the
 regression this is designed to catch.
 
+### Enforce the floors from the same file
+
+If `vendor-bump` uses `deps`, point the policy at that file too:
+
+```yaml
+policy:
+  vendor-constraints:
+    deps: example.dependencies.yaml
+```
+
+Each entry is checked against its ecosystem and `module` (default `.`).
+The policy fails if the file contains no floors or if an entry has no
+matching vendor module. Add an optional `reason` to a dependency entry for
+diagnostics, such as a CVE ID. The policy can use `deps` without a bump step.
+
+For JavaScript entries such as `foo@^1`, the floor applies to every resolved
+copy in that range. If the range is no longer present, the check passes.
+
 ## Do you need both?
 
 - **Fixing a CVE and want it to stick**: both. `vendor-bump` does the bump,

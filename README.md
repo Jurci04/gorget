@@ -451,7 +451,7 @@ policy:
 
 | Check | Behavior |
 |---|---|
-| `vendor-constraints` | Reads resolved versions from Go module queries, JavaScript lockfiles, Cargo.lock, or Maven dependency queries. For npm, pnpm, Yarn, and Cargo, the lowest locked version must meet the declared minimum; a newer copy cannot hide an older copy. Checks every vendored module for that ecosystem automatically -- no per-entry module path needed. Fails closed. |
+| `vendor-constraints` | Reads resolved versions from Go module queries, JavaScript lockfiles, Cargo.lock, or Maven dependency queries. A newer copy cannot hide an older copy. Inline entries check every vendored module for the ecosystem by default. To use the same floors for bumping and checking, [share a dependency file](docs/how-to/hand-patch-and-enforce-a-dependency-version.md#enforce-the-floors-from-the-same-file). Fails closed. |
 | `audit` | `go mod verify` checks module cache checksums against `go.sum` -- deterministic, no network, **fails closed**. `npm audit`, `cargo audit`, and Maven's OWASP dependency-check query live vulnerability databases over the network -- non-deterministic (results can change with no code change), so findings are recorded in `report.json` but are **warn-only, never fail closed**. `cargo-audit` must be separately installed on `PATH`. |
 | `license-compliance` | Flags a vendored dependency whose declared license is in `disallowed`. Supported for npm (`package.json`'s `license` field) and Cargo (`Cargo.toml`'s `license` field) only -- Go has no standard machine-readable per-module license field, so Go modules get a single "unsupported" warning instead of a fabricated check. |
 
