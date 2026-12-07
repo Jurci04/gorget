@@ -118,6 +118,14 @@ def _set_nested(data: dict, path: Sequence[str], key: str, value: str) -> None:
     node[key] = value
 
 
+def _set_npm_override(overrides: dict, key: str, specifier: str) -> None:
+    existing = overrides.get(key)
+    if isinstance(existing, dict):
+        existing["."] = specifier
+    else:
+        overrides[key] = specifier
+
+
 _yarn_is_berry = yarn_is_berry
 
 
@@ -355,20 +363,16 @@ class _NpmPin(_SequentialPins):
         for key in ("dependencies", "devDependencies"):
             if reconcile_direct and key in data and name in data[key]:
                 data[key][name] = specifier
+        overrides = data.setdefault("overrides", {})
         if branch is not None and direct.get("link"):
             # npm applies root overrides to workspace links regardless of the range.
-            overrides = data.setdefault("overrides", {})
             for parent in sorted(_npm_workspace_override_parents(packages, name, branch)):
                 parent_override = overrides.setdefault(parent, {})
                 if isinstance(parent_override, str):
                     parent_override = overrides[parent] = {".": parent_override}
-                child_override = parent_override.get(entry.dependency)
-                if isinstance(child_override, dict):
-                    child_override["."] = specifier
-                else:
-                    parent_override[entry.dependency] = specifier
+                _set_npm_override(parent_override, entry.dependency, specifier)
         else:
-            _set_nested(data, ("overrides",), entry.dependency, specifier)
+            _set_npm_override(overrides, entry.dependency, specifier)
         package_json.write_text(json.dumps(data, indent=2) + "\n")
 
         if lockfile.is_file():
