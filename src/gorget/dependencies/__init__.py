@@ -196,9 +196,19 @@ def read_inventory(
         )
         for name in packages:
             if ecosystem == "go":
-                result = manager.run(["go", "list", "-m", name])
-                parts = result.stdout.split()
-                version = parts[1] if result.returncode == 0 and len(parts) >= 2 else None
+                result = manager.run(["go", "list", "-m", "-json", name])
+                if result.returncode != 0:
+                    continue
+                module = json.loads(result.stdout)
+                replacement = module.get("Replace")
+                if replacement is not None:
+                    if replacement["Path"] != name or not replacement.get("Version"):
+                        raise GorgetConfigError(
+                            f"Go module {name} in {workspace}: cannot verify version of "
+                            f"replacement {replacement['Path']!r}"
+                        )
+                    module = replacement
+                version = module.get("Version")
             else:
                 command = ["mvn"]
                 if (workspace / "vendor").is_dir():
@@ -206,10 +216,14 @@ def read_inventory(
                 command.extend(["dependency:tree", f"-Dincludes={name}", "-DoutputType=text"])
                 result = manager.run(command)
                 if result.returncode == 0:
-                    for index, match in enumerate(
-                        re.finditer(rf"(?:^|\s){re.escape(name)}:[^:\s]+:([^:\s]+):", result.stdout)
-                    ):
-                        copies.append(DependencyCopy(name, match[1], f"{workspace}:tree:{index}"))
+                    coordinates = rf"(?:^|\s){re.escape(name)}:([^\s]+)"
+                    for index, match in enumerate(re.finditer(coordinates, result.stdout)):
+                        fields = match[1].split(":")
+                        # type[:classifier]:version:scope
+                        if len(fields) in (3, 4):
+                            copies.append(
+                                DependencyCopy(name, fields[-2], f"{workspace}:tree:{index}")
+                            )
                 continue
             if version:
                 copies.append(DependencyCopy(name, version, str(workspace)))
