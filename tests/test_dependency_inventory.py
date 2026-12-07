@@ -84,7 +84,8 @@ def test_go_inventory_respects_the_declared_workspace_scope(tmp_path):
     from unittest.mock import Mock
 
     (tmp_path / "go.work").touch()
-    runner = Mock(return_value=subprocess.CompletedProcess([], 0, "example.org/foo v2.0.0", ""))
+    stdout = json.dumps({"Path": "example.org/foo", "Version": "v2.0.0"})
+    runner = Mock(return_value=subprocess.CompletedProcess([], 0, stdout, ""))
     read_inventory("go", tmp_path, ["example.org/foo"], runner=runner, use_workspace=True)
     assert "env" not in runner.call_args.kwargs
     read_inventory("go", tmp_path, ["example.org/foo"], runner=runner, use_workspace=False)
@@ -95,11 +96,8 @@ def test_maven_inventory_checks_each_resolved_copy(tmp_path):
     import subprocess
     from unittest.mock import Mock
 
-    runner = Mock(
-        return_value=subprocess.CompletedProcess(
-            [], 0, " org.example:foo:jar:2.0.0:compile\n org.example:foo:jar:1.0.0:compile", ""
-        )
-    )
+    stdout = " org.example:foo:test-jar:tests:2.0.0:test\n org.example:foo:jar:1.0.0:compile"
+    runner = Mock(return_value=subprocess.CompletedProcess([], 0, stdout, ""))
     inventory = read_inventory("maven", tmp_path, ["org.example:foo"], runner=runner)
     assert len(inventory.find("org.example:foo")) == 2
     assert inventory.violations("org.example:foo", "2.0.0")[0].version == "1.0.0"

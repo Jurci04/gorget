@@ -65,10 +65,11 @@ def _fake_run(calls):
             dest.mkdir(parents=True, exist_ok=True)
             (dest / "go.mod").write_text("module example\n\nrequire golang.org/x/net v0.20.0\n")
             (dest / "go.sum").write_text("")
-        elif args[:3] == ["go", "list", "-m"]:
+        elif args[:4] == ["go", "list", "-m", "-json"]:
             text = (Path(cwd) / "go.mod").read_text()
             version = "v0.23.0" if "v0.23.0" in text else "v0.20.0"
-            return subprocess.CompletedProcess(args, 0, "golang.org/x/net " + version, "")
+            module = {"Path": "golang.org/x/net", "Version": version}
+            return subprocess.CompletedProcess(args, 0, json.dumps(module), "")
         elif "edit" in args:
             gomod = Path(cwd) / "go.mod"
             gomod.write_text(gomod.read_text().replace("v0.20.0", "v0.23.0"))

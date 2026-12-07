@@ -33,7 +33,7 @@ def make_entry(
 def test_go_constraint_passes(tmp_path, mocker):
     mocker.patch(
         "gorget.policy.vendor_constraints.run",
-        return_value=_ok("golang.org/x/crypto v0.31.0\n"),
+        return_value=_ok(json.dumps({"Path": "golang.org/x/crypto", "Version": "v0.31.0"})),
     )
     entry = make_entry()
     modules = [VendoredModule(ecosystem="go", path=tmp_path)]
@@ -44,7 +44,7 @@ def test_go_constraint_passes(tmp_path, mocker):
 def test_go_constraint_fails_when_below_minimum(tmp_path, mocker):
     mocker.patch(
         "gorget.policy.vendor_constraints.run",
-        return_value=_ok("golang.org/x/crypto v0.30.0\n"),
+        return_value=_ok(json.dumps({"Path": "golang.org/x/crypto", "Version": "v0.30.0"})),
     )
     entry = make_entry()
     modules = [VendoredModule(ecosystem="go", path=tmp_path)]
@@ -61,6 +61,34 @@ def test_go_constraint_fails_when_not_found(tmp_path, mocker):
     results = check_vendor_constraints([entry], modules)
     assert results[0].status == "failed"
     assert "not found" in results[0].reason
+
+
+def test_go_constraint_checks_same_module_replacement_version(tmp_path, mocker):
+    package = "golang.org/x/crypto"
+    module = {
+        "Path": package,
+        "Version": "v0.31.0",
+        "Replace": {"Path": package, "Version": "v0.30.0"},
+    }
+    mocker.patch("gorget.policy.vendor_constraints.run", return_value=_ok(json.dumps(module)))
+
+    modules = [VendoredModule(ecosystem="go", path=tmp_path)]
+    result, = check_vendor_constraints([make_entry()], modules)
+
+    assert result.status == "failed"
+    assert "v0.30.0" in result.reason
+
+
+@pytest.mark.parametrize("replacement", [
+    {"Path": "../local"},
+    {"Path": "example.org/crypto-fork", "Version": "v0.31.0"},
+])
+def test_go_constraint_rejects_unverifiable_replacement(tmp_path, mocker, replacement):
+    module = {"Path": "golang.org/x/crypto", "Version": "v0.31.0", "Replace": replacement}
+    mocker.patch("gorget.policy.vendor_constraints.run", return_value=_ok(json.dumps(module)))
+
+    with pytest.raises(GorgetConfigError, match="cannot verify.*replacement"):
+        check_vendor_constraints([make_entry()], [VendoredModule(ecosystem="go", path=tmp_path)])
 
 
 # --- npm ---
@@ -233,7 +261,7 @@ def test_no_matching_ecosystem_module_raises_config_error(tmp_path):
 def test_checks_across_all_modules_for_ecosystem(tmp_path, mocker):
     mocker.patch(
         "gorget.policy.vendor_constraints.run",
-        side_effect=[_ok("golang.org/x/crypto v0.31.0\n"), _ok("golang.org/x/crypto v0.20.0\n")],
+        side_effect=[_ok(json.dumps({"Version": v})) for v in ("v0.31.0", "v0.20.0")],
     )
     entry = make_entry()
     modules = [

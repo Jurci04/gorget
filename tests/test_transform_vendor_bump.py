@@ -390,9 +390,9 @@ def test_handler_applies_pins_per_module(tmp_path, mocker):
     def command(args, cwd=None, env=None):
         nonlocal calls
         calls += 1
-        if args[:3] == ["go", "list", "-m"]:
+        if args[:4] == ["go", "list", "-m", "-json"]:
             version = "v1.0.0" if calls > 2 else "v0.1.0"
-            return subprocess.CompletedProcess(args, 0, "x " + version, "")
+            return subprocess.CompletedProcess(args, 0, json.dumps({"Version": version}), "")
         if "edit" in args:
             (Path(cwd) / "go.mod").write_text("module example\nrequire x v1.0.0\n")
         return _ok()
@@ -590,9 +590,9 @@ def test_go_workspace_member_is_checked_without_workspace_mvs(tmp_path, mocker):
     def fake_run(args, cwd=None, env=None):
         nonlocal updated
         calls.append((args, cwd, env))
-        if args[:3] == ["go", "list", "-m"]:
+        if args[:4] == ["go", "list", "-m", "-json"]:
             version = "v2.0.0" if updated else "v1.0.0"
-            return subprocess.CompletedProcess(args, 0, "example.org/a " + version, "")
+            return subprocess.CompletedProcess(args, 0, json.dumps({"Version": version}), "")
         if args[:3] == ["go", "mod", "tidy"]:
             updated = True
         return _ok()
@@ -605,7 +605,7 @@ def test_go_workspace_member_is_checked_without_workspace_mvs(tmp_path, mocker):
     )
     state = make_state(tmp_path)
     VendorBumpHandler().run(step, make_ctx(tmp_path, source), state)
-    queries = [call for call in calls if call[0][:3] == ["go", "list", "-m"]]
+    queries = [call for call in calls if call[0][:4] == ["go", "list", "-m", "-json"]]
     assert len(queries) == 2
     assert all(
         cwd.parts[-2:] == ("apps", "member") and env == {"GOWORK": "off"} for _, cwd, env in queries
@@ -732,8 +732,8 @@ def test_grafana_go_security_floors_preserve_newer_upstream_versions(
     (source / "go.mod").write_text(original)
 
     def query(args, cwd=None, env=None):
-        assert args == ["go", "list", "-m", dependency]
-        return subprocess.CompletedProcess(args, 0, f"{dependency} {current}\n", "")
+        assert args == ["go", "list", "-m", "-json", dependency]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"Version": current}), "")
 
     runner = mocker.patch("gorget.dependencies.update.run", side_effect=query)
     state = make_state(tmp_path)
