@@ -206,6 +206,19 @@ def test_npm_transitive_only_adds_override_no_error(tmp_path, mocker):
     assert "minimist" not in data.get("dependencies", {})  # not fabricated as direct
 
 
+def test_npm_bump_preserves_nested_override(tmp_path, mocker):
+    manifest = tmp_path / "package.json"
+    manifest.write_text(json.dumps({"overrides": {"parent": {".": "1.0.0", "child": "2.0.0"}}}))
+    mocker.patch("gorget.dependencies.update.run", return_value=_ok())
+
+    _NPM.apply(tmp_path, VendorBumpEntry(dependency="parent", version="1.1.0"), [])
+
+    assert json.loads(manifest.read_text())["overrides"]["parent"] == {
+        ".": ">=1.1.0",
+        "child": "2.0.0",
+    }
+
+
 def test_npm_prunes_target_and_dependents_from_lock(tmp_path, mocker):
     (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"react-router-dom": "^7"}}))
     (tmp_path / "package-lock.json").write_text(
