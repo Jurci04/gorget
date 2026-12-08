@@ -109,7 +109,8 @@ def check_republication(
                     status="expected-version-change",
                     reason=(
                         f"Declared version-bound source changed from "
-                        f"{ctx.vars.old_version} to {ctx.vars.version}"
+                        f"{ctx.vars.old_version} to {ctx.vars.version}; published "
+                        f"{existing_algo} {existing_digest}, current {actual_digest}"
                     ),
                 )
             )
@@ -121,7 +122,10 @@ def check_republication(
                     type="republication",
                     target=artifact.output_name,
                     status="accepted",
-                    reason="Matches an accepted-checksums entry",
+                    reason=(
+                        f"Matches an accepted-checksums entry; published {existing_algo} "
+                        f"{existing_digest}, current {actual_digest}"
+                    ),
                 )
             )
             continue

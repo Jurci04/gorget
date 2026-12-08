@@ -48,3 +48,7 @@ class GorgetPolicyViolation(GorgetError):
     """A policy or verification rule was violated. Exit 2."""
 
     exit_code = 2
+
+    def __init__(self, message: str, *, details: list[dict] | None = None) -> None:
+        super().__init__(message)
+        self.details = details

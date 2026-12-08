@@ -88,14 +88,10 @@ def test_vendor_constraints_success(tmp_path):
     )
     result = PolicyStage().run(ctx, spec, state)
     assert result.status == "success"
-    assert result.details == [
-        {
-            "type": "vendor-constraints",
-            "target": "sanitize-html",
-            "status": "passed",
-            "reason": None,
-        }
-    ]
+    detail, = result.details
+    assert detail["target"] == "sanitize-html"
+    assert detail["status"] == "passed"
+    assert "sanitize-html@2.17.5" in detail["reason"]
 
 
 def test_vendor_constraints_failure_raises_policy_violation(tmp_path):
@@ -114,8 +110,11 @@ def test_vendor_constraints_failure_raises_policy_violation(tmp_path):
             ]
         ),
     )
-    with pytest.raises(GorgetPolicyViolation, match="Policy violation"):
+    with pytest.raises(GorgetPolicyViolation, match="Policy violation") as exc_info:
         PolicyStage().run(ctx, spec, state)
+    detail, = exc_info.value.details
+    assert detail["status"] == "failed"
+    assert "2.16.0" in detail["reason"]
 
 
 def test_audit_go_mod_verify_fails_closed(tmp_path, mocker):

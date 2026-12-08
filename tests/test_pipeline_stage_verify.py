@@ -86,8 +86,11 @@ def test_republication_mismatch_raises_policy_violation(tmp_path):
 
     ctx = make_ctx(tmp_path)
     state = make_state(tmp_path, [make_artifact(artifact_path, "foo.tar.gz", new_digest)])
-    with pytest.raises(GorgetPolicyViolation, match="Verification failed"):
+    with pytest.raises(GorgetPolicyViolation, match="Verification failed") as exc_info:
         VerifyStage().run(ctx, PipelineSpec(), state)
+    detail, = exc_info.value.details
+    assert detail["status"] == "failed"
+    assert "a" * 128 in detail["reason"] and new_digest in detail["reason"]
 
 
 def test_republication_mismatch_accepted_via_override_succeeds(tmp_path):

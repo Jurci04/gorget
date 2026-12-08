@@ -39,6 +39,7 @@ def test_go_constraint_passes(tmp_path, mocker):
     modules = [VendoredModule(ecosystem="go", path=tmp_path)]
     results = check_vendor_constraints([entry], modules)
     assert results[0].status == "passed"
+    assert "golang.org/x/crypto@v0.31.0" in results[0].reason
 
 
 def test_go_constraint_fails_when_below_minimum(tmp_path, mocker):

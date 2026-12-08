@@ -74,7 +74,12 @@ class PipelineRunner:
                         report.stages.append(result)
         except GorgetError as exc:
             report.stages.append(
-                StageResult(name=current_stage_name, status="failed", reason=str(exc))
+                StageResult(
+                    name=current_stage_name,
+                    status="failed",
+                    reason=str(exc),
+                    details=getattr(exc, "details", None),
+                )
             )
             exc.partial_report = report
             raise

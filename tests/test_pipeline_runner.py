@@ -83,7 +83,7 @@ def test_non_dry_run_calls_emit_stage(tmp_path):
 
 def test_exception_from_a_stage_propagates_uncaught(tmp_path, mocker):
     def _raise(ctx, spec, state):
-        raise GorgetPolicyViolation("nope")
+        raise GorgetPolicyViolation("nope", details=[{"target": "x", "status": "failed"}])
 
     calls = []
     fake_order = [make_recording_stage_cls("a", calls)]
@@ -107,6 +107,7 @@ def test_exception_from_a_stage_propagates_uncaught(tmp_path, mocker):
     exploding_result = partial_report.stages[-1]
     assert exploding_result.status == "failed"
     assert exploding_result.reason == "nope"
+    assert exploding_result.details == [{"target": "x", "status": "failed"}]
 
 
 def test_toolchain_verified_before_any_stage_runs(tmp_path, mocker):

@@ -58,7 +58,10 @@ class VerifyStage:
 
         failures = [result for result in results if result.status == "failed"]
         if failures:
-            raise GorgetPolicyViolation(_format_failures(failures))
+            raise GorgetPolicyViolation(
+                _format_failures(failures),
+                details=[result.to_dict() for result in results],
+            )
 
         return StageResult(
             name=self.name, status="success", details=[result.to_dict() for result in results]

@@ -153,6 +153,7 @@ def test_mismatched_checksum_accepted_via_override(tmp_path):
 
     assert len(results) == 1
     assert results[0].status == "accepted"
+    assert "a" * 128 in results[0].reason and new_digest in results[0].reason
 
 
 def test_version_bound_artifact_allows_expected_change_during_version_update(tmp_path):
@@ -175,6 +176,7 @@ def test_version_bound_artifact_allows_expected_change_during_version_update(tmp
     assert len(results) == 1
     assert results[0].status == "expected-version-change"
     assert "1.2.3 to 1.2.4" in results[0].reason
+    assert "a" * 128 in results[0].reason and checksum in results[0].reason
 
 
 def test_version_bound_artifact_still_fails_without_a_version_change(tmp_path):

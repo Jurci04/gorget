@@ -357,7 +357,8 @@ All verification failures across all checks -- re-publication and declared
 `verify:` steps alike -- are aggregated into one error rather than stopping
 at the first failure, so a single run surfaces everything wrong at once.
 `report.json`'s `verify` stage includes a `details` list with the per-check
-type/target/status/reason.
+type/target/status/reason, and a failed run keeps that list so the two digests
+behind a re-publication mismatch stay readable.
 
 ### `publish:`
 
@@ -458,7 +459,9 @@ policy:
 A package with none of the three configured gets a non-blocking "no policy
 configured" skip. All deterministic failures (`vendor-constraints`,
 `go mod verify`, `license-compliance`) are aggregated into one error, same as
-`verify:`.
+`verify:`. Each result in `report.json`'s `policy` stage names the copies the
+check resolved (`package@version`, plus the nested location when a tree holds
+more than one copy), and keeps those results on failure.
 
 ### `post:`
 
@@ -592,7 +595,7 @@ using the same distinctly named binary pattern Fedora already uses for
 |---|---|
 | `--version` | New upstream version to fetch (required) |
 | `--old-version` | Previous upstream version |
-| `--dry-run` | Run through the Policy stage but skip Emit; prints the report to stdout instead |
+| `--dry-run` | Run fetch and transform, skip verify/policy/post/emit; prints the report to stdout instead |
 | `--package-dir` | Package directory (default: `/package`) |
 | `--pipeline-file` | Pipeline YAML file (default: `/pipeline.yaml`) |
 | `--gpg-keys-dir` | GPG keys directory (default: `/gpg-keys`) |

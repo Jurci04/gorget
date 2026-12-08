@@ -30,7 +30,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run through the policy stage but skip emitting artifacts",
+        help=(
+            "Run fetch and transform, skip verify, policy, post, and emit, and print the "
+            "report to stdout"
+        ),
     )
     parser.add_argument("--package-dir", default=None, help="Package directory (default: /package)")
     parser.add_argument(

@@ -90,6 +90,9 @@ def check_vendor_constraints(
             failures = [
                 copy for copy in copies if not satisfies_constraint(copy.version, entry.version)
             ]
+            scope = f"module {entry.module!r}" if entry.module is not None else (
+                f"module {module.relative_path!r}"
+            )
             # A removed dependency branch no longer needs its floor.
             if not copies and branch is None:
                 results.append(
@@ -103,9 +106,27 @@ def check_vendor_constraints(
                         ),
                     )
                 )
+            elif not copies:
+                results.append(
+                    CheckResult(
+                        type="vendor-constraints",
+                        target=entry.package,
+                        status="passed",
+                        reason=f"no copy at {scope} matches {entry.package}; nothing to check",
+                    )
+                )
             elif not failures:
                 results.append(
-                    CheckResult(type="vendor-constraints", target=entry.package, status="passed")
+                    CheckResult(
+                        type="vendor-constraints",
+                        target=entry.package,
+                        status="passed",
+                        reason=f"{scope} resolves " + ", ".join(
+                            f"{copy.name}@{copy.version}"
+                            + ("" if copy.location == str(module.path) else f" at {copy.location}")
+                            for copy in copies
+                        ),
+                    )
                 )
             else:
                 results.append(
