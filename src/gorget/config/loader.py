@@ -44,7 +44,7 @@ from gorget.config.schema import (
     VerifySection,
     VerifyStep,
 )
-from gorget.config.substitution import SubstitutionVars, walk_and_substitute
+from gorget.config.substitution import SubstitutionVars, substitute_string, walk_and_substitute
 from gorget.exceptions import GorgetConfigError
 
 logger = logging.getLogger(__name__)
@@ -151,7 +151,12 @@ def _load_dependency_file(deps: object, config_dir: Path | None, source: str) ->
 
 
 def _dependency_pins(
-    dependency_file: dict, ecosystem: str | None, source: str, *, module: str | None = None
+    dependency_file: dict,
+    ecosystem: str | None,
+    source: str,
+    *,
+    module: str | None = None,
+    variables: SubstitutionVars | None = None,
 ) -> Iterator[tuple[VendorBumpEntry, str, str | None]]:
     entries = dependency_file.get(ecosystem)
     if not isinstance(entries, list):
@@ -163,6 +168,10 @@ def _dependency_pins(
             raise GorgetConfigError(
                 f"{source} pin {pin.get('dependency')!r} has a non-string module: {entry_module!r}"
             )
+        if variables is not None:
+            # Versioned source directories (cryptography-${VERSION}) must select
+            # their module the same way the pipeline's own paths do.
+            entry_module = substitute_string(entry_module, variables)
         if module is not None and Path(entry_module) != Path(module):
             continue
         reason = pin.pop("reason", None)
@@ -173,7 +182,9 @@ def _dependency_pins(
         yield _vendor_bump_pin(pin, source), entry_module, reason
 
 
-def _parse_vendor_bump_pins(step: dict, config_dir: Path | None) -> None:
+def _parse_vendor_bump_pins(
+    step: dict, config_dir: Path | None, *, variables: SubstitutionVars | None = None
+) -> None:
     """Resolve a `vendor-bump` step's pins, from `deps` or inline.
 
     `deps` names a YAML file next to the pipeline, grouped by ecosystem, so one
@@ -194,7 +205,11 @@ def _parse_vendor_bump_pins(step: dict, config_dir: Path | None) -> None:
         raise GorgetConfigError("vendor-bump deps requires exactly one module")
     dependency_file = _load_dependency_file(deps, config_dir, "vendor-bump")
     pins = _dependency_pins(
-        dependency_file, step.get("ecosystem"), f"Dependency file {deps}", module=modules[0].path
+        dependency_file,
+        step.get("ecosystem"),
+        f"Dependency file {deps}",
+        module=modules[0].path,
+        variables=variables,
     )
     step["pins"] = [pin for pin, _, _ in pins]
 
@@ -203,6 +218,7 @@ def _parse_transform_step(
     raw_step: object,
     *,
     config_dir: Path | None = None,
+    variables: SubstitutionVars | None = None,
 ) -> TransformStep:
     if not isinstance(raw_step, dict):
         raise GorgetConfigError(f"Each transform step must be a mapping, got: {raw_step!r}")
@@ -217,7 +233,7 @@ def _parse_transform_step(
     if "modules" in step:
         step["modules"] = [VendorModule(**_snake_case_keys(mod)) for mod in step["modules"]]
     if step_type == "vendor-bump":
-        _parse_vendor_bump_pins(step, config_dir)
+        _parse_vendor_bump_pins(step, config_dir, variables=variables)
     if step_type == "vendor" and "outputs" in step:
         try:
             step["outputs"] = [VendorOutput(**_snake_case_keys(o)) for o in step["outputs"]]
@@ -287,7 +303,10 @@ def _parse_vendor_constraint_entry(raw_entry: object) -> VendorConstraintEntry:
 
 
 def _parse_vendor_constraints(
-    raw_constraints: object, config_dir: Path | None
+    raw_constraints: object,
+    config_dir: Path | None,
+    *,
+    variables: SubstitutionVars | None = None,
 ) -> list[VendorConstraintEntry]:
     if isinstance(raw_constraints, list):
         return [_parse_vendor_constraint_entry(entry) for entry in raw_constraints]
@@ -311,20 +330,24 @@ def _parse_vendor_constraints(
                 reason=reason or f"defined in {deps}",
                 module=module,
             )
-            for pin, module, reason in _dependency_pins(dependency_file, ecosystem, source)
+            for pin, module, reason in _dependency_pins(
+                dependency_file, ecosystem, source, variables=variables
+            )
         )
     if not constraints:
         raise GorgetConfigError(f"{source} has no dependency floors")
     return constraints
 
 
-def _parse_policy_section(raw: dict, config_dir: Path | None) -> PolicySection:
+def _parse_policy_section(
+    raw: dict, config_dir: Path | None, *, variables: SubstitutionVars | None = None
+) -> PolicySection:
     raw_policy = raw.get("policy", {})
     if not isinstance(raw_policy, dict):
         raise GorgetConfigError("The 'policy' section must be a mapping")
 
     vendor_constraints = _parse_vendor_constraints(
-        raw_policy.get("vendor-constraints", []), config_dir
+        raw_policy.get("vendor-constraints", []), config_dir, variables=variables
     )
 
     raw_license_compliance = raw_policy.get("license-compliance", {})
@@ -372,7 +395,12 @@ def _parse_publish_section(raw: dict) -> PublishSection | None:
     return PublishSection(files=files)
 
 
-def parse_pipeline_spec(raw: dict, *, config_dir: Path | None = None) -> PipelineSpec:
+def parse_pipeline_spec(
+    raw: dict,
+    *,
+    config_dir: Path | None = None,
+    variables: SubstitutionVars | None = None,
+) -> PipelineSpec:
     raw, moved_vendor_steps = move_fetch_vendor_steps(raw)
     if moved_vendor_steps:
         logger.warning(
@@ -393,7 +421,10 @@ def parse_pipeline_spec(raw: dict, *, config_dir: Path | None = None) -> Pipelin
     raw_transform = raw.get("transform", [])
     if not isinstance(raw_transform, list):
         raise GorgetConfigError("The 'transform' section must be a list of steps")
-    transform_steps = [_parse_transform_step(step, config_dir=config_dir) for step in raw_transform]
+    transform_steps = [
+        _parse_transform_step(step, config_dir=config_dir, variables=variables)
+        for step in raw_transform
+    ]
 
     raw_toolchain = raw.get("toolchain", [])
     if not isinstance(raw_toolchain, list):
@@ -423,7 +454,7 @@ def parse_pipeline_spec(raw: dict, *, config_dir: Path | None = None) -> Pipelin
         transform=TransformSection(steps=transform_steps),
         toolchain=ToolchainSection(entries=toolchain_entries),
         verify=VerifySection(steps=verify_steps),
-        policy=_parse_policy_section(raw, config_dir),
+        policy=_parse_policy_section(raw, config_dir, variables=variables),
         patches=_parse_list_section(raw, "patches", PatchesSection, "entries"),
         post=PostSection(steps=post_steps),
         publish=_parse_publish_section(raw),
@@ -444,7 +475,7 @@ def build_pipeline_spec(path: Path, *, substitution_vars: SubstitutionVars) -> P
     raw = load_yaml(path)
     substituted = walk_and_substitute(raw, substitution_vars)
     assert isinstance(substituted, dict)
-    return parse_pipeline_spec(substituted, config_dir=path.parent)
+    return parse_pipeline_spec(substituted, config_dir=path.parent, variables=substitution_vars)
 
 
 __all__ = [

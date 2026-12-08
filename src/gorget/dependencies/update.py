@@ -628,6 +628,7 @@ def update_dependencies(
         toolchain=toolchain,
         runner=run,
         use_workspace=False,
+        use_vendor=False,
     )
     requested = pins
     automatic: list[VendorBumpEntry] = []
@@ -677,6 +678,7 @@ def update_dependencies(
     strategy.apply_many(module_dir, pending, toolchain)
     resolved = read_inventory(
         ecosystem, module_dir, names, toolchain=toolchain, runner=run, use_workspace=False,
+        use_vendor=False,
     )
     for entry in [*requested, *automatic]:
         name, branch = js_target(entry.dependency) if ecosystem in ("yarn", "npm", "pnpm") else (

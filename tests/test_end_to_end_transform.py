@@ -65,7 +65,7 @@ def _fake_run(calls):
             dest.mkdir(parents=True, exist_ok=True)
             (dest / "go.mod").write_text("module example\n\nrequire golang.org/x/net v0.20.0\n")
             (dest / "go.sum").write_text("")
-        elif args[:4] == ["go", "list", "-m", "-json"]:
+        elif args[:2] == ["go", "list"] and "-m" in args:
             text = (Path(cwd) / "go.mod").read_text()
             version = "v0.23.0" if "v0.23.0" in text else "v0.20.0"
             module = {"Path": "golang.org/x/net", "Version": version}

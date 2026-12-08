@@ -55,7 +55,10 @@ def test_go_constraint_fails_when_below_minimum(tmp_path, mocker):
 
 
 def test_go_constraint_fails_when_not_found(tmp_path, mocker):
-    mocker.patch("gorget.policy.vendor_constraints.run", return_value=_fail())
+    mocker.patch(
+        "gorget.policy.vendor_constraints.run",
+        return_value=_fail("go: module golang.org/x/crypto: not a known dependency"),
+    )
     entry = make_entry()
     modules = [VendoredModule(ecosystem="go", path=tmp_path)]
     results = check_vendor_constraints([entry], modules)

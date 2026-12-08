@@ -299,6 +299,39 @@ policy:
     assert "example.dependencies.yaml" in constraints[0].reason
 
 
+def test_dependency_module_selectors_expand_pipeline_variables(tmp_path):
+    (tmp_path / "example.dependencies.yaml").write_text(
+        """\
+cargo:
+  - dependency: pyo3
+    version: 0.29.0
+    module: cryptography-${VERSION}
+"""
+    )
+    pipeline = tmp_path / "example.source-pipeline.yaml"
+    pipeline.write_text(
+        """\
+transform:
+  - type: vendor-bump
+    ecosystem: cargo
+    modules:
+      - path: cryptography-${VERSION}
+    deps: example.dependencies.yaml
+policy:
+  vendor-constraints:
+    deps: example.dependencies.yaml
+"""
+    )
+
+    spec = build_pipeline_spec(pipeline, substitution_vars=make_vars())
+
+    bump, = spec.transform.steps
+    assert isinstance(bump, VendorBumpStep)
+    assert [pin.dependency for pin in bump.pins] == ["pyo3"]
+    constraint, = spec.policy.vendor_constraints
+    assert constraint.module == "cryptography-1.2.3"
+
+
 @pytest.mark.parametrize(
     ("contents", "message"),
     [

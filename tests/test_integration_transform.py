@@ -64,7 +64,9 @@ def _run_git(args: list[str], cwd: Path) -> None:
 @pytest.fixture
 def demo_go_repo(tmp_path: Path) -> Path:
     """A tiny local git repo with a real Go module pinned to an old version
-    of rsc.io/quote, so `vendor-bump` has something real to bump.
+    of rsc.io/quote, so `vendor-bump` has something real to bump. It ships a
+    vendor/ tree, like most RPM sources, so the bump has to read go.mod rather
+    than a vendor/modules.txt that its own edit invalidates.
     """
     repo_dir = tmp_path / "demo-repo"
     repo_dir.mkdir()
@@ -81,6 +83,8 @@ def demo_go_repo(tmp_path: Path) -> Path:
         '\tfmt.Println(quote.Hello())\n'
         '}\n'
     )
+    subprocess.run(["go", "mod", "tidy"], cwd=repo_dir, check=True)
+    subprocess.run(["go", "mod", "vendor"], cwd=repo_dir, check=True)
     _run_git(["init", "-b", "main"], repo_dir)
     _run_git(["config", "user.email", "test@example.com"], repo_dir)
     _run_git(["config", "user.name", "Test"], repo_dir)

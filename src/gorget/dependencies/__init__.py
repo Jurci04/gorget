@@ -20,10 +20,17 @@ from gorget.dependencies.lockfiles import (
     read_pnpm_lockfile,
     yarn_provides,
 )
-from gorget.exceptions import GorgetConfigError
+from gorget.exceptions import GorgetConfigError, GorgetTransientError
 from gorget.package_manager import PackageManager
 from gorget.util.subprocess_run import run
 from gorget.util.version import satisfies_constraint
+
+# `go list -m` reports these (vendor mode and module mode respectively) when the
+# module is simply not required, which is not a failed query.
+_GO_MODULE_ABSENT = (
+    "not a known dependency",
+    "can't resolve module using the vendor directory",
+)
 
 
 @dataclass(frozen=True)
@@ -73,8 +80,14 @@ def read_inventory(
     toolchain: Sequence[ToolchainEntry] = (),
     runner: Callable = run,
     use_workspace: bool = True,
+    use_vendor: bool = True,
 ) -> DependencyInventory:
-    """Preserve every resolved copy and its location, including unused lock entries."""
+    """Preserve every resolved copy and its location, including unused lock entries.
+
+    For Go, `use_vendor` reads vendor/modules.txt (the shipped build tree). A
+    `vendor-bump` reads the go.mod module graph instead, so a vendor directory
+    that is still consistent with the pre-bump go.mod cannot fail the query.
+    """
     copies: list[DependencyCopy] = []
     if ecosystem == "npm":
         lockfile = workspace / "package-lock.json"
@@ -198,9 +211,14 @@ def read_inventory(
         )
         for name in packages:
             if ecosystem == "go":
-                result = manager.run(["go", "list", "-m", "-json", name])
+                mode = [] if use_vendor else ["-mod=readonly"]
+                result = manager.run(["go", "list", *mode, "-m", "-json", name])
                 if result.returncode != 0:
-                    continue
+                    if any(text in result.stderr for text in _GO_MODULE_ABSENT):
+                        continue
+                    raise GorgetTransientError(
+                        f"go list -m {name} failed in {workspace}: {result.stderr.strip()}"
+                    )
                 module = json.loads(result.stdout)
                 replacement = module.get("Replace")
                 if replacement is not None:

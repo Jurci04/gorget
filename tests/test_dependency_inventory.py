@@ -12,7 +12,7 @@ from gorget.dependencies import (
     bundled_provides,
     read_inventory,
 )
-from gorget.exceptions import GorgetConfigError
+from gorget.exceptions import GorgetConfigError, GorgetTransientError
 from gorget.policy.base import VendoredModule
 from gorget.policy.vendor_constraints import check_vendor_constraints
 
@@ -97,6 +97,48 @@ def test_go_inventory_respects_the_declared_workspace_scope(tmp_path):
     assert "env" not in runner.call_args.kwargs
     read_inventory("go", tmp_path, ["example.org/foo"], runner=runner, use_workspace=False)
     assert runner.call_args.kwargs["env"] == {"GOWORK": "off"}
+
+
+def test_go_inventory_reads_go_mod_when_the_bump_asks_for_it(tmp_path):
+    import subprocess
+    from unittest.mock import Mock
+
+    stdout = json.dumps({"Path": "example.org/foo", "Version": "v2.0.0"})
+    runner = Mock(return_value=subprocess.CompletedProcess([], 0, stdout, ""))
+
+    read_inventory("go", tmp_path, ["example.org/foo"], runner=runner, use_vendor=False)
+    assert runner.call_args.args[0] == [
+        "go", "list", "-mod=readonly", "-m", "-json", "example.org/foo",
+    ]
+
+    read_inventory("go", tmp_path, ["example.org/foo"], runner=runner)
+    assert "-mod=readonly" not in runner.call_args.args[0]
+
+
+def test_go_inventory_reports_a_failed_query_instead_of_a_missing_module(tmp_path):
+    import subprocess
+    from unittest.mock import Mock
+
+    runner = Mock(
+        return_value=subprocess.CompletedProcess(
+            [], 1, "", "go: inconsistent vendoring in /src:\n\trsc.io/quote@v1.5.2: is required"
+        )
+    )
+    with pytest.raises(GorgetTransientError, match="inconsistent vendoring"):
+        read_inventory("go", tmp_path, ["rsc.io/quote"], runner=runner)
+
+
+def test_go_inventory_treats_an_unrequired_module_as_absent(tmp_path):
+    import subprocess
+    from unittest.mock import Mock
+
+    runner = Mock(
+        return_value=subprocess.CompletedProcess(
+            [], 1, "", "go: module rsc.io/quote: not a known dependency"
+        )
+    )
+    inventory = read_inventory("go", tmp_path, ["rsc.io/quote"], runner=runner)
+    assert inventory.find("rsc.io/quote") == ()
 
 
 def test_maven_inventory_checks_each_resolved_copy(tmp_path):
