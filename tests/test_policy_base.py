@@ -13,10 +13,13 @@ def test_resolve_default_vendored_module():
 
 def test_resolve_named_vendored_module():
     vendor_step = VendorStep(ecosystem="npm", modules=[VendorModule(path="ui")])
-    modules = resolve_vendored_modules(vendor_step, Path("/workspace"))
+    modules = resolve_vendored_modules(
+        vendor_step, Path("/vendor-copy"), source_root=Path("/workspace")
+    )
     assert len(modules) == 1
     assert modules[0].ecosystem == "npm"
-    assert modules[0].path == Path("/workspace/ui")
+    assert modules[0].path == Path("/vendor-copy/ui")
+    assert modules[0].source_root == Path("/workspace")
 
 
 def test_resolve_multiple_vendored_modules():

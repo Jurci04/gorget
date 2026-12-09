@@ -85,7 +85,9 @@ class VendorHandler:
                 archive_path, archive_name, "vendor:pnpm offline-cache", ctx.dry_run
             )
             modules = (
-                resolve_vendored_modules(step, ctx.source_dir, ctx.toolchain)
+                resolve_vendored_modules(
+                    step, ctx.source_dir, ctx.toolchain, source_root=ctx.source_dir
+                )
                 if not ctx.dry_run and ctx.source_dir is not None
                 else ()
             )
@@ -172,7 +174,9 @@ class VendorHandler:
             archive_path, archive_name, f"vendor:{step.ecosystem}", ctx.dry_run
         )
         modules = (
-            resolve_vendored_modules(step, vendor_source_dir, ctx.toolchain)
+            resolve_vendored_modules(
+                step, vendor_source_dir, ctx.toolchain, source_root=source_dir
+            )
             if vendor_source_dir is not None
             else ()
         )

@@ -182,6 +182,7 @@ def test_vendor_adapter_extends_artifacts_from_vendor_handler(tmp_path, mocker):
     assert [(module.ecosystem, module.path) for module in state.vendored_modules] == [
         ("go", vendor_module_dir)
     ]
+    assert state.vendored_modules[0].source_root == source_dir
     assert vendor_module_dir != source_dir
 
 

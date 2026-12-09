@@ -35,5 +35,8 @@ class VendoredModule:
     ecosystem: str
     path: Path
     relative_path: str = "."
+    # Original workspace; vendor steps inspect a copy at ``path``.
+    source_root: Path | None = None
     use_workspace: bool = True
+    use_vendor: bool = True
     toolchain: tuple[ToolchainEntry, ...] = ()

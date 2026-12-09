@@ -22,7 +22,11 @@ class VendorResult:
 
 
 def resolve_vendored_modules(
-    step: VendorStep, source_dir: Path, toolchain: Sequence[ToolchainEntry] = ()
+    step: VendorStep,
+    source_dir: Path,
+    toolchain: Sequence[ToolchainEntry] = (),
+    *,
+    source_root: Path | None = None,
 ) -> tuple[VendoredModule, ...]:
     """Resolve one vendor step's modules against the workspace it used."""
     return tuple(
@@ -30,6 +34,7 @@ def resolve_vendored_modules(
             ecosystem=step.ecosystem,
             path=source_dir / module.path,
             relative_path=module.path,
+            source_root=source_root,
             use_workspace=module.use_workspace,
             toolchain=tuple(toolchain),
         )

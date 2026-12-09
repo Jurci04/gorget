@@ -1,5 +1,5 @@
-"""`PolicyStage`: validates the final vendored output against declared
-constraints. Acts as a safety net for `vendor-bump` (confirms the pin took
+"""`PolicyStage`: validates the final vendored or bumped dependency output
+against declared constraints. Acts as a safety net for `vendor-bump` (confirms the pin took
 effect) and catches violations in packages that don't use `vendor-bump` at all --
 this re-runs on every pipeline execution, so a later upstream update silently
 reverting a security fix fails the build instead of shipping quietly. All
@@ -46,7 +46,9 @@ class PolicyStage:
         modules = state.vendored_modules
 
         results: list[CheckResult] = []
-        results += check_vendor_constraints(policy.vendor_constraints, modules)
+        results += check_vendor_constraints(
+            policy.vendor_constraints, modules, state.bumped_modules
+        )
         if policy.audit:
             results += run_audits(modules)
         if policy.license_compliance.disallowed:
