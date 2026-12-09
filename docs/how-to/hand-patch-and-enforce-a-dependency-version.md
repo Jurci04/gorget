@@ -203,9 +203,13 @@ policy:
 ```
 
 Each entry is checked against its ecosystem and `module` (default `.`).
-The policy fails if the file contains no floors or if an entry has no
-matching vendor module. Add an optional `reason` to a dependency entry for
-diagnostics, such as a CVE ID. The policy can use `deps` without a bump step.
+Entries are checked on the vendored output when a `vendor` step covers the
+module; otherwise the floor is checked on the source tree the `vendor-bump`
+step produced, so a module that is bumped but never vendored (a standalone
+example, or a JavaScript app with a prebuilt offline cache) is still enforced.
+The policy fails if the file contains no floors or if an entry has neither.
+Add an optional `reason` to a dependency entry for diagnostics, such as a CVE
+ID. The policy can use `deps` without a bump step.
 
 For JavaScript entries such as `foo@^1`, the floor applies to every resolved
 copy in that range. If the range is no longer present, the check passes.

@@ -5,7 +5,7 @@ import pytest
 
 from gorget.config.loader import parse_pipeline_spec
 from gorget.config.schema import VendorConstraintEntry, VendorModule, VendorStep
-from gorget.exceptions import GorgetConfigError
+from gorget.exceptions import GorgetConfigError, GorgetTransientError
 from gorget.policy.base import VendoredModule
 from gorget.policy.vendor_constraints import check_vendor_constraints
 from gorget.transform.vendor.base import resolve_vendored_modules
@@ -276,6 +276,71 @@ def test_checks_across_all_modules_for_ecosystem(tmp_path, mocker):
     assert len(results) == 2
     assert results[0].status == "passed"
     assert results[1].status == "failed"
+
+
+def test_unscoped_floor_checks_bumped_only_modules_and_prefers_vendored_output(tmp_path):
+    modules = {}
+    for name, version in (
+        ("vendored", "2.17.5"),
+        ("stale-bump", "2.16.0"),
+        ("bumped-only", "2.16.0"),
+    ):
+        module_dir = tmp_path / name
+        package_dir = module_dir / "node_modules" / "sanitize-html"
+        package_dir.mkdir(parents=True)
+        (package_dir / "package.json").write_text(
+            json.dumps({"name": "sanitize-html", "version": version})
+        )
+        modules[name] = module_dir
+
+    entry = make_entry(package="sanitize-html", ecosystem="npm", version="2.17.5")
+    source_a, source_b = tmp_path / "source-a", tmp_path / "source-b"
+    vendored = [
+        VendoredModule(
+            ecosystem="npm",
+            path=modules["vendored"],
+            relative_path="app",
+            source_root=source_b,
+        )
+    ]
+    bumped = [
+        VendoredModule(
+            ecosystem="npm",
+            path=modules["stale-bump"],
+            relative_path="app",
+            source_root=source_b,
+        ),
+        VendoredModule(
+            ecosystem="npm",
+            path=modules["bumped-only"],
+            relative_path="app",
+            source_root=source_a,
+        ),
+    ]
+
+    results = check_vendor_constraints([entry], vendored, bumped)
+
+    assert [result.status for result in results] == ["passed", "failed"]
+    assert "module 'app'" in results[0].reason
+    assert str(modules["bumped-only"]) in results[1].reason
+
+
+def test_bumped_go_constraint_uses_default_build_mode(tmp_path, mocker):
+    (tmp_path / "go.mod").write_text("module example.com/app\n\ngo 1.14\n")
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / "modules.txt").write_text("stale vendoring\n")
+    mock_run = mocker.patch(
+        "gorget.policy.vendor_constraints.run",
+        return_value=_fail("go: inconsistent vendoring"),
+    )
+    module = VendoredModule(
+        ecosystem="go", path=tmp_path, use_workspace=False, use_vendor=True,
+    )
+
+    with pytest.raises(GorgetTransientError, match="inconsistent vendoring"):
+        check_vendor_constraints([make_entry()], [], [module])
+
+    assert "-mod=readonly" not in mock_run.call_args.args[0]
 
 
 def test_npm_constraint_rejects_old_nested_copy(tmp_path):
