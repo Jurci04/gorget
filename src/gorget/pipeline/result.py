@@ -16,8 +16,9 @@ class StageResult:
     name: str
     status: str  # "success" | "skipped" | "failed"
     reason: str | None = None
-    # Per-check results (currently only Verify populates this) -- None for
-    # every other stage, which only report at the whole-stage granularity.
+    # Per-check results from Verify and Policy -- None for stages that only
+    # report at the whole-stage granularity. A failing stage keeps them so
+    # report.json still shows what failed.
     details: list[dict] | None = None
 
     def to_dict(self) -> dict:

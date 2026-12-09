@@ -1,10 +1,10 @@
 """Orchestrates fetch -> transform -> verify -> policy -> post -> emit.
 
-`--dry-run` runs every stage for real except `PostStage` and `EmitStage`,
-which are skipped entirely (no `--package-dir`/`--output-dir` writes) --
-each fetch-step handler already knows how to resolve/validate without
-touching the network or filesystem under dry-run (see `fetch/base.py`'s
-`build_artifact`).
+`--dry-run` runs only `FetchStage` and `TransformStage`; `verify`, `policy`,
+`post`, and `emit` are skipped, so nothing writes to `--package-dir` or
+`--output-dir`. Each fetch-step handler already knows how to resolve/validate
+without touching the network or filesystem under dry-run (see
+`fetch/base.py`'s `build_artifact`).
 """
 
 from __future__ import annotations
