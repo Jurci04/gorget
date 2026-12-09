@@ -411,6 +411,10 @@ def test_handler_applies_pins_per_module(tmp_path, mocker):
     assert mock_run.call_args_list[0].kwargs["cwd"].name == "server"
     assert mock_run.call_args_list[0].kwargs["cwd"] != source_dir / "server"
     assert state.source.dirty is True
+    bumped, = state.bumped_modules
+    assert bumped.ecosystem == "go"
+    assert bumped.path == state.source.path / "server"
+    assert bumped.use_vendor is False
 
 
 def test_handler_dry_run_does_nothing(tmp_path, mocker):

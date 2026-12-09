@@ -45,6 +45,17 @@ def make_state(work_dir, source_dir=None, ecosystem=None):
     return state
 
 
+def write_npm_lock(source_dir, package, version):
+    (source_dir / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {f"node_modules/{package}": {"version": version}},
+            }
+        )
+    )
+
+
 def write_npm_package(source_dir, package, license_value, version="2.17.5"):
     pkg_dir = source_dir / "node_modules" / package
     pkg_dir.mkdir(parents=True)
@@ -92,6 +103,38 @@ def test_vendor_constraints_success(tmp_path):
     assert detail["target"] == "sanitize-html"
     assert detail["status"] == "passed"
     assert "sanitize-html@2.17.5" in detail["reason"]
+
+
+def test_vendor_constraints_use_the_bumped_tree_not_a_later_archive(tmp_path):
+    bumped, switched = tmp_path / "bumped", tmp_path / "switched"
+    bumped.mkdir()
+    switched.mkdir()
+    write_npm_lock(bumped, "sanitize-html", "2.16.0")
+    write_npm_lock(switched, "sanitize-html", "2.17.5")
+
+    ctx = make_ctx(tmp_path)
+    # The active source was switched to another archive with the same module path.
+    state = make_state(tmp_path, source_dir=switched)
+    state.bumped_modules.append(
+        VendoredModule(ecosystem="npm", path=bumped, use_workspace=False, use_vendor=False)
+    )
+    spec = PipelineSpec(
+        policy=PolicySection(
+            vendor_constraints=[
+                VendorConstraintEntry(
+                    package="sanitize-html", ecosystem="npm", version="2.17.5", reason="CVE fix"
+                )
+            ]
+        )
+    )
+
+    with pytest.raises(GorgetPolicyViolation, match="Policy violation") as exc_info:
+        PolicyStage().run(ctx, spec, state)
+    assert "2.16.0" in exc_info.value.details[0]["reason"]
+
+    write_npm_lock(bumped, "sanitize-html", "2.17.5")
+    result = PolicyStage().run(ctx, spec, state)
+    assert "sanitize-html@2.17.5" in result.details[0]["reason"]
 
 
 def test_vendor_constraints_failure_raises_policy_violation(tmp_path):

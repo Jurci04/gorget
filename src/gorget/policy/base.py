@@ -36,4 +36,5 @@ class VendoredModule:
     path: Path
     relative_path: str = "."
     use_workspace: bool = True
+    use_vendor: bool = True
     toolchain: tuple[ToolchainEntry, ...] = ()

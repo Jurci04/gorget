@@ -34,6 +34,7 @@ class StageState:
     dynamic_artifact_producers: list[str] = field(default_factory=list)
     source: SourceWorkspace = field(default_factory=SourceWorkspace)
     vendored_modules: list[VendoredModule] = field(default_factory=list)
+    bumped_modules: list[VendoredModule] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # Same list object, not a copy: as FetchStage extends `artifacts`,

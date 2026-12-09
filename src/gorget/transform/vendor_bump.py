@@ -8,6 +8,7 @@ from gorget.dependencies.update import update_dependencies, update_source_files
 from gorget.exceptions import GorgetConfigError
 from gorget.pipeline.state import StageState
 from gorget.pnpm import resolve_pnpm_version
+from gorget.policy.base import VendoredModule
 from gorget.transform.base import TransformContext, ensure_source_dir
 
 
@@ -41,3 +42,15 @@ class VendorBumpHandler:
                         manifest["packageManager"] = f"pnpm@{version}"
                         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
                 update_dependencies(step.ecosystem, tree / module.path, step.pins, ctx.toolchain)
+        assert state.source.path is not None
+        state.bumped_modules.extend(
+            VendoredModule(
+                ecosystem=step.ecosystem,
+                path=state.source.path / module.path,
+                relative_path=module.path,
+                use_workspace=False,
+                use_vendor=False,
+                toolchain=tuple(ctx.toolchain),
+            )
+            for module in step.modules
+        )

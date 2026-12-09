@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from semantic_version import Version
@@ -50,8 +51,15 @@ def _resolve_maven_version(module_dir: Path, package: str) -> str | None:
 
 
 def check_vendor_constraints(
-    entries: list[VendorConstraintEntry], modules: list[VendoredModule]
+    entries: list[VendorConstraintEntry],
+    modules: list[VendoredModule],
+    bumped_modules: Sequence[VendoredModule] = (),
 ) -> list[CheckResult]:
+    """Check floors on vendored trees, or on the tree a bump produced.
+
+    Checking the recorded bump tree keeps a later source switch from satisfying
+    the floor with different content.
+    """
     results = []
     for entry in entries:
         name, branch = (
@@ -66,13 +74,17 @@ def check_vendor_constraints(
             module for module in modules
             if module.ecosystem == entry.ecosystem
             and (module_path is None or Path(module.relative_path) == module_path)
+        ] or [
+            module for module in bumped_modules
+            if module.ecosystem == entry.ecosystem
+            and (module_path is None or Path(module.relative_path) == module_path)
         ]
         if not matching:
             scope = f" for module {entry.module!r}" if entry.module is not None else ""
             raise GorgetConfigError(
                 f"policy vendor-constraints references ecosystem {entry.ecosystem!r} for "
-                f"package {entry.package!r}, but no {entry.ecosystem!r} vendor step{scope} was "
-                f"found in fetch:/transform:"
+                f"package {entry.package!r}, but no {entry.ecosystem!r} vendor step or "
+                f"vendor-bump{scope} was found in fetch:/transform:"
             )
 
         for module in matching:
@@ -83,6 +95,7 @@ def check_vendor_constraints(
                 runner=run,
                 toolchain=module.toolchain,
                 use_workspace=module.use_workspace,
+                use_vendor=module.use_vendor,
             )
             copies = inventory.find(name)
             if branch is not None:
