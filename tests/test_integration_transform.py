@@ -1,152 +1,159 @@
-"""Real, non-mocked integration test for the Transform stage.
+"""Build from Gorget's published Go archives, using only a local module proxy."""
 
-Clones a local git repo containing a real (tiny, stable) Go module, pins one
-of its dependencies to a newer minimum version, and vendors it -- using the
-actual `git` and `go` binaries, not mocked subprocess calls. This is also a
-runnable example of the fetch -> transform (`vendor-bump` -> `vendor`) pipeline
-YAML syntax; read `PIPELINE_YAML` below.
-
-Requires `git` and `go` on PATH, plus network access to the real Go module
-proxy (proxy.golang.org) to resolve rsc.io/quote's published versions --
-skipped automatically if either tool is missing. Everything else about the
-run is exactly what happens in production: no subprocess mocking anywhere.
-
-Run just this test, with output:
-    pytest tests/test_integration_transform.py -v -s
-"""
-
-from __future__ import annotations
-
-import argparse
+import json
 import shutil
 import subprocess
 import tarfile
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
+import yaml
 
-from gorget.cli import resolve_pipeline_spec
-from gorget.context import build_run_context
-from gorget.pipeline.runner import PipelineRunner
+from gorget.cli import main
 
-requires_git_and_go = pytest.mark.skipif(
-    shutil.which("git") is None or shutil.which("go") is None,
-    reason="requires git and go on PATH",
-)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not shutil.which("git") or not shutil.which("go"), reason="requires git and go"
+    ),
+]
 
-# rsc.io/quote is the tiny, extremely stable module used in the official Go
-# tutorials -- a safe, real-world dependency to demonstrate vendor-bump against.
-PIPELINE_YAML = """
-fetch:
-  - type: git
-    repo: "{repo}"
-    ref: "main"
-
-transform:
-  - type: vendor-bump
-    ecosystem: go
-    pins:
-      # Plain version means ">=" (minimum). Tilde prefix (e.g. "~1.5")
-      # pins to that prefix (latest 1.5.x). Go module versions need the
-      # "v" prefix -- unlike npm/cargo, which don't use one.
-      - dependency: "rsc.io/quote"
-        version: "v1.5.2"
-  - type: vendor
-    ecosystem: go
-"""
-
-
-def _run_git(args: list[str], cwd: Path) -> None:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
+MODULE = "example.org/message"
 
 
 @pytest.fixture
-def demo_go_repo(tmp_path: Path) -> Path:
-    """A tiny local git repo with a real Go module pinned to an old version
-    of rsc.io/quote, so `vendor-bump` has something real to bump. It ships a
-    vendor/ tree, like most RPM sources, so the bump has to read go.mod rather
-    than a vendor/modules.txt that its own edit invalidates.
-    """
-    repo_dir = tmp_path / "demo-repo"
-    repo_dir.mkdir()
-    (repo_dir / "go.mod").write_text(
-        "module example.com/demo\n\ngo 1.21\n\nrequire rsc.io/quote v1.0.0\n"
+def demo_go_repo(tmp_path, monkeypatch):
+    proxy = tmp_path / "proxy"
+    versions = proxy / MODULE / "@v"
+    versions.mkdir(parents=True)
+    module_file = f"module {MODULE}\n\ngo 1.21\n"
+    for version, message in [("v1.0.0", "old"), ("v1.5.2", "fixed")]:
+        (versions / f"{version}.mod").write_text(module_file)
+        (versions / f"{version}.info").write_text(
+            json.dumps(
+                {
+                    "Version": version,
+                    "Time": "2024-01-01T00:00:00Z",
+                }
+            )
+        )
+        with ZipFile(versions / f"{version}.zip", "w") as archive:
+            prefix = f"{MODULE}@{version}/"
+            archive.writestr(prefix + "go.mod", module_file)
+            archive.writestr(prefix + "message.go", f'package message\nconst Text = "{message}"\n')
+    (versions / "list").write_text("v1.0.0\nv1.5.2\n")
+    monkeypatch.setenv("GOPROXY", proxy.as_uri())
+    monkeypatch.setenv("GOMODCACHE", str(tmp_path / "modcache"))
+    monkeypatch.setenv("GOSUMDB", "off")
+    monkeypatch.setenv("GOTOOLCHAIN", "local")
+    monkeypatch.setenv("GOWORK", "off")
+
+    repo = tmp_path / "upstream"
+    repo.mkdir()
+    (repo / "go.mod").write_text(f"module example.org/demo\n\ngo 1.21\n\nrequire {MODULE} v1.0.0\n")
+    (repo / "main.go").write_text(
+        f'package main\nimport ("fmt"; "{MODULE}")\nfunc main() {{ fmt.Println(message.Text) }}\n'
     )
-    (repo_dir / "main.go").write_text(
-        'package main\n\n'
-        'import (\n'
-        '\t"fmt"\n\n'
-        '\t"rsc.io/quote"\n'
-        ')\n\n'
-        'func main() {\n'
-        '\tfmt.Println(quote.Hello())\n'
-        '}\n'
+    subprocess.run(["go", "mod", "tidy"], cwd=repo, check=True)
+    subprocess.run(["go", "mod", "vendor"], cwd=repo, check=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-m",
+            "Ship the old vendor tree",
+        ],
+        cwd=repo,
+        check=True,
     )
-    subprocess.run(["go", "mod", "tidy"], cwd=repo_dir, check=True)
-    subprocess.run(["go", "mod", "vendor"], cwd=repo_dir, check=True)
-    _run_git(["init", "-b", "main"], repo_dir)
-    _run_git(["config", "user.email", "test@example.com"], repo_dir)
-    _run_git(["config", "user.name", "Test"], repo_dir)
-    _run_git(["add", "."], repo_dir)
-    _run_git(["commit", "-m", "initial"], repo_dir)
-    return repo_dir
+    return repo
 
 
-def make_ctx(package_dir: Path, output_dir: Path, pipeline_yaml: str):
-    package_dir.mkdir(parents=True, exist_ok=True)
-    (package_dir / "demo.spec").write_text(
-        "Name: demo\nVersion: 1.0.0\nRelease: 1\nPatch0: 0001-bump-quote.patch\n"
+def run_pipeline(tmp_path: Path, repo: Path, *, bump: bool) -> int:
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "demo.spec").write_text("Name: demo\nVersion: 1.0.0\nRelease: 1\n")
+    deps = "demo.dependencies.yaml"
+    (tmp_path / deps).write_text(
+        yaml.safe_dump(
+            {
+                "go": [{"dependency": MODULE, "version": "v1.5.2"}],
+            }
+        )
     )
-    # vendor-bump mutates go.mod in the checkout -- gomod_patch_sync.py requires a
-    # spec patch replicating that onto the real build tree, or it fails closed.
-    (package_dir / "0001-bump-quote.patch").write_text(
-        "--- a/go.mod\n+++ b/go.mod\n@@ -1 +1 @@\n-old\n+new\n"
+    steps = [{"type": "vendor", "ecosystem": "go"}]
+    if bump:
+        steps.insert(0, {"type": "vendor-bump", "ecosystem": "go", "deps": deps})
+    pipeline = tmp_path / "pipeline.yaml"
+    pipeline.write_text(
+        yaml.safe_dump(
+            {
+                "fetch": [{"type": "git", "repo": str(repo), "ref": "main"}],
+                "transform": steps,
+                "policy": {"vendor-constraints": {"deps": deps}},
+            }
+        )
     )
-    pipeline_file = package_dir.parent / "pipeline.yaml"
-    pipeline_file.write_text(pipeline_yaml)
-    args = argparse.Namespace(
-        pkg_version="1.0.0",
-        old_version=None,
-        dry_run=False,
-        package_dir=str(package_dir),
-        pipeline_file=str(pipeline_file),
-        gpg_keys_dir=str(package_dir.parent / "gpg-keys"),
-        output_dir=str(output_dir),
-        upstream_repo=None,
+    return main(
+        [
+            "--version",
+            "1.0.0",
+            "--old-version",
+            "1.0.0",
+            "--package-dir",
+            str(package),
+            "--pipeline-file",
+            str(pipeline),
+            "--output-dir",
+            str(tmp_path / "output"),
+        ]
     )
-    return build_run_context(args)
 
 
-@pytest.mark.integration
-@requires_git_and_go
-def test_git_fetch_vendor_bump_vendor_with_real_tools(tmp_path, demo_go_repo, capsys):
-    pipeline_yaml = PIPELINE_YAML.format(repo=str(demo_go_repo))
-    ctx = make_ctx(tmp_path / "pkg", tmp_path / "output", pipeline_yaml)
+def test_git_fetch_vendor_bump_vendor_with_real_tools(tmp_path, demo_go_repo, monkeypatch):
+    assert run_pipeline(tmp_path, demo_go_repo, bump=True) == 0
 
-    spec = resolve_pipeline_spec(ctx)
-    report = PipelineRunner(ctx, spec).run()
+    output = tmp_path / "output"
+    build = tmp_path / "build"
+    with tarfile.open(output / "demo-1.0.0.tar.gz") as source:
+        source.extractall(build, filter="data")
+    root = build / "demo-1.0.0"
+    # Model RPM %prep: use the separately published vendor tree, not upstream's copy.
+    if (root / "vendor").exists():
+        shutil.rmtree(root / "vendor")
+    with tarfile.open(output / "demo-vendor.tar.gz") as vendor:
+        vendor.extractall(root, filter="data")
 
-    with capsys.disabled():
-        print(f"\nStages: {[(s.name, s.status) for s in report.stages]}")
-        print(f"Artifacts: {[a.output_name for a in report.artifacts]}")
+    monkeypatch.setenv("GOPROXY", "off")
+    monkeypatch.setenv("GOMODCACHE", str(tmp_path / "empty-modcache"))
+    binary = build / "demo"
+    subprocess.run(
+        ["go", "build", "-buildvcs=false", "-mod=vendor", "-o", binary, "."], cwd=root, check=True
+    )
+    info = subprocess.check_output(["go", "version", "-m", binary], text=True)
+    assert ["dep", MODULE, "v1.5.2"] in [line.split()[:3] for line in info.splitlines()]
+    assert subprocess.check_output([binary], text=True).strip() == "fixed"
 
-    stage_status = {s.name: s.status for s in report.stages}
-    assert stage_status["fetch"] == "success"
-    assert stage_status["transform"] == "success"
-    assert stage_status["emit"] == "success"
 
-    output_dir = Path(ctx.output_dir)
-    vendor_archive = output_dir / "demo-vendor.tar.gz"
-    assert vendor_archive.exists()
+def test_unapplied_go_floor_blocks_publication(tmp_path, demo_go_repo):
+    assert run_pipeline(tmp_path, demo_go_repo, bump=False) == 2
 
-    with tarfile.open(vendor_archive) as tar:
-        modules_txt_name = next(n for n in tar.getnames() if n.endswith("modules.txt"))
-        content = tar.extractfile(modules_txt_name).read().decode()
-
-    with capsys.disabled():
-        print(f"vendor/modules.txt:\n{content}")
-
-    # go mod tidy resolves to *at least* the pinned minimum version.
-    assert "rsc.io/quote v1.0.0" not in content
-    assert "rsc.io/quote" in content
+    output = tmp_path / "output"
+    assert {path.name for path in output.iterdir()} == {"report.json"}
+    report = json.loads((output / "report.json").read_text())
+    policy = next(stage for stage in report["stages"] if stage["name"] == "policy")
+    assert policy["status"] == "failed"
+    (check,) = policy["details"]
+    assert (check["type"], check["target"], check["status"]) == (
+        "vendor-constraints",
+        MODULE,
+        "failed",
+    )
+    assert "v1.0.0" in check["reason"] and "v1.5.2" in check["reason"]
