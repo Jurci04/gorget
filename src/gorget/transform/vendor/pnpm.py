@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sqlite3
+import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -12,6 +14,7 @@ from contextlib import contextmanager
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from ipaddress import IPv6Address
 from os import walk
 from pathlib import Path
 from urllib.error import URLError
@@ -23,17 +26,18 @@ from gorget.dependencies.lockfiles import PACKAGE_NAME_RE as _PACKAGE_NAME_RE
 from gorget.exceptions import GorgetConfigError, GorgetTransientError
 from gorget.package_manager import PackageManager
 from gorget.pnpm import install_pnpm_cli, resolve_pnpm_version
+from gorget.transform.vendor.pnpm_metadata import complete_cold_metadata
 from gorget.util.archive import pack_files
+from gorget.util.checksum import compute_digest
+from gorget.util.download import download_to
 from gorget.util.subprocess_run import run
 
-
-def _resolve_pnpm_version(
-    manifest: dict[str, object], manifest_path: Path, module_dir: Path,
-    toolchain: Sequence[ToolchainEntry], fallback: str | None = None,
-) -> str:
-    return resolve_pnpm_version(
-        manifest, manifest_path, module_dir, toolchain, runner=run, fallback=fallback,
-    )
+_CODEC_URL = "https://registry.npmjs.org/msgpackr/-/msgpackr-1.11.5.tgz"
+# SHA-512 of the producer's codec tarball, independent of the package being vendored.
+_CODEC_SHA512 = (
+    "5239141cdd32aa9f5158acb42e996187ec25a5db7da100588142d93a21615775"
+    "5c952175267490599e6bf60391425358694290a11f22b6fee0ef3d710c3b8008"
+)
 
 
 class PnpmVendor:
@@ -115,16 +119,17 @@ class PnpmVendor:
             raise GorgetConfigError(f"Could not read {manifest_path}: {exc}") from exc
         if not isinstance(manifest, dict):
             raise GorgetConfigError(f"Expected an object in {manifest_path}")
-        pnpm_version = _resolve_pnpm_version(
-            manifest, manifest_path, module_dir, toolchain, package_manager_version,
+        pnpm_version = resolve_pnpm_version(
+            manifest, manifest_path, module_dir, toolchain, fallback=package_manager_version,
+            runner=run,
         )
         for other in additional_modules:
             other_manifest = other / "package.json"
             if not (other / "pnpm-lock.yaml").is_file():
                 raise GorgetConfigError(f"pnpm offline cache requires pnpm-lock.yaml in {other}")
-            version = _resolve_pnpm_version(
+            version = resolve_pnpm_version(
                 json.loads(other_manifest.read_text()), other_manifest, other, toolchain,
-                package_manager_version,
+                fallback=package_manager_version, runner=run,
             )
             if version != pnpm_version:
                 raise GorgetConfigError(
@@ -158,6 +163,10 @@ class PnpmVendor:
             store_dir.mkdir()
             cache_dir = root / ".pnpm-cache"
             cache_dir.mkdir()
+            install_env = {
+                "CI": "true", "XDG_CACHE_HOME": str(cache_dir),
+                "PNPM_CONFIG_STORE_INDEX_FORMAT": "files",
+            }
             # Older pnpm versions lack platform flags. --force fetches all optional packages.
             supports_platform_flags = (major, minor) >= (10, 14)
             install_platforms = (
@@ -181,7 +190,7 @@ class PnpmVendor:
                             str(store_dir),
                             *platform_args,
                         ],
-                        env={"CI": "true", "XDG_CACHE_HOME": str(cache_dir)},
+                        env=install_env,
                     )
                     if install_result.returncode != 0:
                         target = f"{platform.cpu}/{platform.os}" if platform else "all platforms"
@@ -200,10 +209,26 @@ class PnpmVendor:
                     toolchain,
                     pnpm_version,
                 )
-            # shortcut: index.db records each file's fetch time, so this archive is
-            # not byte-reproducible, and byte-level timestamp rewriting corrupted
-            # the index (ERR_PNPM_NO_OFFLINE_TARBALL). Revisit if pnpm ships a
-            # canonical store export.
+            mtime = 0
+            for store in store_dir.glob("v[0-9]*"):
+                index_dir = store / "index"
+                if (store / "index.db").exists():
+                    if index_dir.is_dir():
+                        raise GorgetConfigError(f"Mixed SQLite and file indexes at {store}")
+                    continue
+                if any(index_dir.glob("*/*.json")):
+                    _normalize_json_index(index_dir)
+                elif any(re.fullmatch(r"[0-9a-f]{62}", p.name) for p in index_dir.glob("*/*")):
+                    complete_cold_metadata(
+                        self, scratch_modules, cache_dir, store_dir, pnpm_command, toolchain,
+                    )
+                    self._normalize_pnpm_index(index_dir, toolchain=toolchain)
+                elif any((store / "files").glob("*/*-index.json")):
+                    _normalize_json_index(store / "files")
+                else:
+                    continue
+                # pnpm skips hashing files within 100 ms of a missing checkedAt (zero).
+                mtime = 1
             _remove_project_links(store_dir)
             pack_files(
                 [
@@ -212,7 +237,36 @@ class PnpmVendor:
                     (cache_dir, ".pnpm-cache"),
                 ],
                 archive_path,
+                mtime=mtime,
             )
+
+    @staticmethod
+    def _normalize_pnpm_index(
+        index_dir: Path, *, toolchain: Sequence[ToolchainEntry] = ()
+    ) -> None:
+        """Remove pnpm's volatile file-check timestamps from a quiescent file index."""
+        index_dir = index_dir.resolve()
+        helper = Path(__file__).with_name("pnpm_index.cjs")
+        with tempfile.TemporaryDirectory(dir=index_dir.parent) as tmp:
+            work = Path(tmp)
+            archive = work / "msgpackr.tgz"
+            codec = work / "msgpackr.cjs"
+            download_to(_CODEC_URL, archive)
+            if compute_digest(archive, "sha512") != _CODEC_SHA512:
+                raise GorgetConfigError("msgpackr 1.11.5 failed integrity verification")
+            with tarfile.open(archive, "r:gz") as tar:
+                member = tar.extractfile("package/dist/index-no-eval.cjs")
+                if member is None:
+                    raise GorgetConfigError("msgpackr 1.11.5 is missing its codec")
+                with member, codec.open("wb") as dest:
+                    shutil.copyfileobj(member, dest)
+            result = PackageManager(work, toolchain, runner=run).run(
+                ["node", str(helper), str(index_dir), str(codec)]
+            )
+            if result.returncode:
+                raise GorgetConfigError(
+                    f"Could not normalize {index_dir}: {result.stderr.strip()}"
+                )
 
     def _complete_metadata_cache(
         self,
@@ -235,8 +289,13 @@ class PnpmVendor:
             raise GorgetConfigError(
                 f"metadata-packages requires pnpm 11 or 12; found pnpm {pnpm_version}"
             )
-        # pnpm 11 and 12 share the v11 metadata cache directory.
-        metadata_root = cache_dir / "pnpm" / "v11" / "metadata-full"
+        cache = cache_dir / "pnpm"
+        mirrors = [p for p in cache.glob("v[0-9]*") if p.name[1:].isdecimal() and p.is_dir()]
+        if len(mirrors) > 1:
+            raise GorgetConfigError(f"Ambiguous pnpm metadata mirrors in {cache}: {mirrors}")
+        # A frozen install can leave no mirror, even when the pipeline requests metadata.
+        mirror = mirrors[0] if mirrors else cache / ("v12" if (major, minor) >= (12, 10) else "v11")
+        metadata_root = mirror / "metadata-full"
 
         registries: dict[str, str] = {}
         for package_name in sorted(set(packages)):
@@ -280,13 +339,16 @@ class PnpmVendor:
         if not parsed.hostname:
             raise GorgetConfigError(f"Invalid npm registry URL: {registry!r}")
         if path_aware:
-            registry_key = f"{parsed.scheme}%3A+{parsed.hostname}"
+            host = parsed.hostname
+            if ":" in host:
+                host = f"[{IPv6Address(host).compressed}]"
+            registry_key = f"{parsed.scheme}%3A+{_escape_registry_component(host)}"
             port = parsed.port
             if port is not None and (parsed.scheme, port) not in {("http", 80), ("https", 443)}:
                 registry_key += f"+{port}"
             path = parsed.path.strip("/")
             if path:
-                parts = [quote(part, safe="-._").replace("~", "%7E") for part in path.split("/")]
+                parts = [_escape_registry_component(part) for part in path.split("/")]
                 registry_key += "%2F" + "+".join(parts)
                 if path.lower() != path:
                     registry_key += f"%5F{sha256(path.encode()).hexdigest()}"
@@ -343,6 +405,26 @@ class PnpmVendor:
                         f"Could not download registry metadata for {package_name}: {exc}"
                     ) from exc
                 time.sleep(2**attempt)
+
+
+def _escape_registry_component(value: str) -> str:
+    return quote(value, safe="-._").replace("~", "%7E")
+
+
+def _normalize_json_index(directory: Path) -> None:
+    legacy = directory.name == "files"
+    for path in directory.glob("*/*-index.json" if legacy else "*/*"):
+        if path.suffix != ".json":
+            raise GorgetConfigError(f"Unexpected entry in pnpm JSON index: {path}")
+        index = json.loads(path.read_bytes())
+        file_maps = [index["files"]]
+        for effects in index.get("sideEffects", {}).values():
+            # v3 stores a full file map; v10 stores an added/deleted diff.
+            file_maps.append(effects if legacy else effects.get("added", {}))
+        for files in file_maps:
+            for record in files.values():
+                record.pop("checkedAt", None)
+        path.write_text(json.dumps(index, separators=(",", ":")))
 
 
 def _node_modules_dirs(module_dir: Path) -> list[Path]:

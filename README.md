@@ -132,6 +132,16 @@ once per declared platform with pnpm 10.14 or later. Older pnpm versions use
 share the store. Use separate vendor steps for different pnpm versions. Set
 `offline-cache: false` to use the legacy store-only vendor archive.
 Use that opt-out only when the consumer does not need an offline pnpm install.
+Gorget asks the project's pnpm to use its native file index. When pnpm produces
+hash-named binary index records, Gorget normalizes them with a checksum-pinned
+`msgpackr` codec on the producer. For this layout it also exports the registry
+metadata needed to verify the frozen lockfile offline and omits the
+producer's local verification verdict. A change to the registry data can
+still change the archive's checksum.
+If pnpm cannot verify offline and the missing metadata requires authentication,
+the export fails rather than copying credentials into the archive.
+Gorget also strips file-check timestamps from JSON records in `index/` or
+alongside the package files in `files/`.
 Set `metadata-packages:` only for packages whose full registry metadata the
 offline build needs but the frozen install does not fetch. This option supports
 pnpm 11 and 12.

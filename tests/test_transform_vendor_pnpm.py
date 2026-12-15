@@ -5,7 +5,8 @@ import pytest
 
 from gorget.config.schema import VendorPlatform
 from gorget.exceptions import GorgetConfigError, GorgetTransientError
-from gorget.transform.vendor.pnpm import PnpmVendor, _resolve_pnpm_version
+from gorget.pnpm import resolve_pnpm_version
+from gorget.transform.vendor.pnpm import PnpmVendor
 
 
 def _ok(args=None):
@@ -131,26 +132,44 @@ def test_pnpm_vendor_cleans_all_workspace_node_modules_and_preserves_upstream(
     ],
 )
 def test_resolve_pnpm_version_uses_exact_pin(tmp_path, mocker, manifest, expected):
-    mock_run = mocker.patch("gorget.transform.vendor.pnpm.run")
-    assert _resolve_pnpm_version(manifest, tmp_path / "package.json", tmp_path, ()) == expected
+    mock_run = mocker.Mock()
+    assert resolve_pnpm_version(manifest, tmp_path / "package.json", tmp_path, (),
+                                runner=mock_run) == expected
     mock_run.assert_not_called()
 
 
 def test_resolve_pnpm_version_uses_configured_pnpm(tmp_path, mocker):
-    mock_run = mocker.patch(
-        "gorget.transform.vendor.pnpm.run",
+    mock_run = mocker.Mock(
         return_value=subprocess.CompletedProcess([], 0, "10.20.0\n", ""),
     )
     manifest = {"devEngines": {"packageManager": {"name": "pnpm", "version": "^10"}}}
-    assert _resolve_pnpm_version(manifest, tmp_path / "package.json", tmp_path, ()) == "10.20.0"
+    assert resolve_pnpm_version(manifest, tmp_path / "package.json", tmp_path, (),
+                                runner=mock_run) == "10.20.0"
     mock_run.assert_called_once_with(["pnpm", "--version"], cwd=tmp_path)
 
 
 def test_resolve_pnpm_version_rejects_other_manager(tmp_path):
     with pytest.raises(GorgetConfigError, match="Invalid pnpm packageManager"):
-        _resolve_pnpm_version(
+        resolve_pnpm_version(
             {"packageManager": "yarn@4.1.0"}, tmp_path / "package.json", tmp_path, ()
         )
+
+
+@pytest.mark.parametrize(("version", "existing", "expected"), [
+    ("12.9.1", None, "v11"), ("12.10.0", None, "v12"), ("12.10.0", "v13", "v13"),
+])
+def test_explicit_metadata_uses_pnpms_cache_layout(tmp_path, mocker, version, existing, expected):
+    vendor = PnpmVendor()
+    registry = "https://registry.npmjs.org"
+    mocker.patch.object(vendor, "_registry_for", return_value=registry)
+    download = mocker.patch.object(vendor, "_download_packument")
+    if existing:
+        (tmp_path / "pnpm" / existing / "metadata").mkdir(parents=True)
+    vendor._complete_metadata_cache(["@scope/tool"], tmp_path, tmp_path, (), version)
+    download.assert_called_once_with(
+        registry, "@scope/tool",
+        tmp_path / f"pnpm/{expected}/metadata-full/https%3A+registry.npmjs.org/@scope/tool.jsonl",
+    )
 
 
 def test_shared_offline_cache_contains_every_module_and_platform(tmp_path, mocker):
@@ -169,6 +188,7 @@ def test_shared_offline_cache_contains_every_module_and_platform(tmp_path, mocke
         }))
         (module / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
     seen = []
+    install_envs = []
 
     def run(command, cwd=None, **kwargs):
         if command[:2] == ["npm", "install"]:
@@ -180,6 +200,7 @@ def test_shared_offline_cache_contains_every_module_and_platform(tmp_path, mocke
         elif command[-1] == "--version":
             return subprocess.CompletedProcess(command, 0, "11.20.0\n", "")
         else:
+            install_envs.append(kwargs.get("env", {}))
             name = json.loads((cwd / "package.json").read_text())["name"]
             cpu = command[command.index("--cpu") + 1]
             store = Path(command[command.index("--store-dir") + 1])
@@ -200,10 +221,10 @@ def test_shared_offline_cache_contains_every_module_and_platform(tmp_path, mocke
     with tarfile.open(archive) as tar:
         assert {f".pnpm-store/{name}-{cpu}" for name, cpu, _ in seen} <= set(tar.getnames())
         assert not any("/projects/" in name for name in tar.getnames())
-        tar.extractall(tmp_path / "extracted", filter="data")
     assert all(not (module / "node_modules").exists() for module in modules)
     normalize.assert_called_once()
     normalize_store.assert_not_called()
+    assert all(env.get("PNPM_CONFIG_STORE_INDEX_FORMAT") == "files" for env in install_envs)
 
 
 def test_offline_cache_falls_back_to_the_step_pnpm_version(tmp_path, mocker):
@@ -215,6 +236,7 @@ def test_offline_cache_falls_back_to_the_step_pnpm_version(tmp_path, mocker):
     (module / "package.json").write_text(json.dumps({"name": "ui"}))
     (module / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
     commands = []
+    install_envs = []
 
     def run(command, cwd=None, **kwargs):
         commands.append(command)
@@ -227,6 +249,7 @@ def test_offline_cache_falls_back_to_the_step_pnpm_version(tmp_path, mocker):
             return _ok(command)
         if command[-1] == "--version":
             return subprocess.CompletedProcess(command, 0, "12.23.0\n", "")
+        install_envs.append(kwargs.get("env", {}))
         return _ok(command)
 
     mocker.patch("gorget.transform.vendor.pnpm.run", side_effect=run)
@@ -235,6 +258,9 @@ def test_offline_cache_falls_back_to_the_step_pnpm_version(tmp_path, mocker):
     )
     assert ["pnpm", "--version"] not in commands
     assert "pnpm@12.23.0" in commands[0]
+    assert install_envs and all(
+        env.get("PNPM_CONFIG_STORE_INDEX_FORMAT") == "files" for env in install_envs
+    )
 
 
 def test_shared_offline_cache_rejects_different_pnpm_versions(tmp_path, mocker):

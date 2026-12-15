@@ -170,7 +170,7 @@ def repack_tar_gz(src_dir: Path, dest: Path, *, mtime: int | None = None) -> Non
                 tar.add(entry, arcname=entry.name, filter=filter_fn)
 
 
-def pack_files(files: list[tuple[Path, str]], dest: Path) -> None:
+def pack_files(files: list[tuple[Path, str]], dest: Path, *, mtime: int = 0) -> None:
     """Tar up an explicit list of `(source_path, arcname)` pairs into `dest`,
     each at its own given arcname -- no wrapper directory injected like
     `make_tar_gz`, and no whole-directory walk like `repack_tar_gz`. Used for
@@ -179,14 +179,14 @@ def pack_files(files: list[tuple[Path, str]], dest: Path) -> None:
 
     The archive's compression is derived from `dest`'s extension, same as
     `make_tar_gz`/`repack_tar_gz`. Every member is stamped with a fixed
-    mtime/uid/gid/uname/gname (epoch 0, root, no name).  Git only records
+    mtime/uid/gid/uname/gname (epoch 0 by default, root, no name). Git only records
     whether a regular file is executable; a checkout's umask can otherwise
     make the same Git blob mode 0644 or 0666 (and 0755 or 0777).  Canonical
     modes therefore make the output independent of the checkout environment.
     """
     kind = compression_kind(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    normalize_member = _normalize_member(0)
+    normalize_member = _normalize_member(mtime)
 
     def filter_fn(tarinfo: tarfile.TarInfo) -> tarfile.TarInfo | None:
         normalized = normalize_member(tarinfo)

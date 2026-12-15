@@ -6,6 +6,23 @@ on:
   pull_request:
 
 jobs:
+  pnpm-network-isolated:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          unshare -Urn true
+          sudo apt-get update -qq
+          sudo apt-get install -y rpm
+          python -m pip install -e '.[dev]'
+          pytest 'tests/test_integration_npm_pnpm_yarn_cargo.py::test_pnpm_full_cache_offline_install_and_republication[network-isolated]'
+
   test:
     runs-on: ubuntu-latest
     container:
@@ -28,6 +45,10 @@ jobs:
           done
 
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Install gorget with dev dependencies
         run: |

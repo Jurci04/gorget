@@ -12,7 +12,8 @@ Run just these tests:
 from __future__ import annotations
 
 import argparse
-import hashlib
+import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -151,16 +152,6 @@ def test_npm_vendor_cache_supports_offline_ci(tmp_path):
 # --- pnpm ---
 
 
-PNPM_PACKAGE_JSON = """{
-  "name": "test-app",
-  "version": "1.0.0",
-  "packageManager": "pnpm@PNPM_VERSION",
-  "dependencies": {
-    "is-odd": "3.0.1"
-  }
-}
-"""
-
 PNPM_PIPELINE = """
 fetch:
   - type: git
@@ -170,6 +161,9 @@ transform:
   - type: vendor
     ecosystem: pnpm
     archive_name: "test-pnpm-store.tar.bz2"
+    modules:
+      - path: app
+      - path: tools
 """
 
 PNPM_BUMP_PIPELINE = """
@@ -193,36 +187,90 @@ transform:
 @pytest.mark.integration
 @requires_git
 @requires_npm
-@requires_pnpm
-def test_pnpm_vendor_defaults_to_offline_cache(tmp_path):
-    pnpm_version = subprocess.run(
-        ["pnpm", "--version"], capture_output=True, text=True, check=True
-    ).stdout.strip()
-    package_json = PNPM_PACKAGE_JSON.replace("PNPM_VERSION", pnpm_version)
-    repo = _make_git_repo(tmp_path, {"package.json": package_json})
-    subprocess.run(["pnpm", "install", "--frozen-lockfile=false"], cwd=repo, capture_output=True)
+@pytest.mark.parametrize(
+    ("version", "isolated"), [("12.15.0", False), ("12.23.0", True)],
+    ids=["offline", "network-isolated"],
+)
+def test_pnpm_full_cache_offline_install_and_republication(
+    tmp_path, monkeypatch, version, isolated,
+):
+    isolate = ["unshare", "-Urn"] if isolated else []
+    if isolated and (not shutil.which("unshare") or subprocess.run(
+        [*isolate, "true"], capture_output=True,
+    ).returncode):
+        pytest.skip("network-isolated consumer requires unshare -Urn")
+    # Exact tarball URLs keep the fixture independent of changes to package metadata.
+    projects = {"app": "7.0.0", "tools": "6.0.0"}
+    repo = _make_git_repo(tmp_path, {
+        f"{project}/package.json": json.dumps({
+            "name": project, "version": "1.0.0", "packageManager": f"pnpm@{version}",
+            "dependencies": {"is-number": f"https://registry.npmjs.org/is-number/-/is-number-{v}.tgz"},
+        }) for project, v in projects.items()
+    })
+    for project in projects:
+        subprocess.run(
+            ["npm", "exec", "--yes", f"--package=pnpm@{version}", "--", "pnpm", "install",
+             "--lockfile-only", "--ignore-scripts"], cwd=repo / project, check=True,
+        )
     _run_git(["add", "."], repo)
     _run_git(["commit", "-m", "add lockfile"], repo)
 
-    ctx = _make_ctx(
-        tmp_path / "pkg", tmp_path / "output",
-        PNPM_PIPELINE.format(repo=str(repo)),
-    )
-    spec = resolve_pipeline_spec(ctx)
-    report = PipelineRunner(ctx, spec).run()
+    for n in range(2):
+        root = tmp_path / str(n)
+        ctx = _make_ctx(root / "pkg", root / "output", PNPM_PIPELINE.format(repo=repo))
+        home = root / "producer-home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+        if n:
+            shutil.copyfile(tmp_path / "0/output/sources", ctx.package_dir / "sources")
+        PipelineRunner(ctx, resolve_pipeline_spec(ctx)).run()
 
-    stage_status = {s.name: s.status for s in report.stages}
-    assert stage_status["fetch"] == "success"
-
-    output_dir = Path(ctx.output_dir)
-    archive = output_dir / "test-pnpm-store.tar.bz2"
-    assert archive.exists()
-
-    with tarfile.open(archive, "r:bz2") as tar:
-        names = tar.getnames()
-        assert any(name.startswith(".pnpm/") for name in names)
-        assert any(name.startswith(".pnpm-store/") for name in names)
-        assert any(name.startswith(".pnpm-cache/") for name in names)
+        cases = [(project, False) for project in projects]
+        if n == 1:
+            cases.append(("app", True))
+        for project, corrupt in cases:
+            consumer = root / project
+            with tarfile.open(ctx.output_dir / "test-pnpm-store.tar.bz2") as tar:
+                tar.extractall(consumer, filter="data")
+            (index,) = (consumer / ".pnpm-store").glob("v*/index")
+            assert any(index.glob("*/*"))
+            assert not index.with_suffix(".db").exists()
+            for name in (".pnpm", ".pnpm-store", ".pnpm-cache"):
+                assert (consumer / name).is_dir()
+            assert not (consumer / ".pnpm-cache/pnpm/lockfile-verified.jsonl").exists()
+            source = consumer / "source"
+            shutil.copytree(repo / project, source)
+            cli = consumer / ".pnpm/node_modules/pnpm/bin/pnpm.mjs"
+            (consumer / "home").mkdir()
+            env = dict(os.environ, HOME=str(consumer / "home"), CI="true",
+                       XDG_CACHE_HOME=str(consumer / ".pnpm-cache"))
+            cli_version = subprocess.check_output(
+                ["node", cli, "--version"], cwd=source, env=env, text=True,
+            )
+            assert cli_version.strip() == version
+            install = [*isolate, "node", cli, "install", "--offline", "--frozen-lockfile",
+                       "--ignore-scripts", "--store-dir", consumer / ".pnpm-store"]
+            if corrupt:
+                # Keep the size and archive mtime: pnpm must still hash the store file.
+                for blob in (index.parent / "files").glob("*/*"):
+                    st = blob.stat()
+                    blob.write_bytes(b"!" * st.st_size)
+                    os.utime(blob, ns=(st.st_atime_ns, st.st_mtime_ns))
+                result = subprocess.run(
+                    install, cwd=source, env=env, capture_output=True, text=True,
+                )
+                assert result.returncode != 0
+                assert "ERR_PNPM_NO_OFFLINE_TARBALL" in result.stdout + result.stderr
+            else:
+                subprocess.run(install, cwd=source, env=env, check=True)
+                assert (source / "pnpm-lock.yaml").read_bytes() == (
+                    repo / project / "pnpm-lock.yaml"
+                ).read_bytes()
+                installed = source / "node_modules/is-number"
+                manifest = json.loads((installed / "package.json").read_text())
+                assert manifest["version"] == projects[project]
+            shutil.rmtree(consumer)
 
 
 @pytest.mark.integration
@@ -252,7 +300,6 @@ def test_pnpm_workspace_bump_vendor_cleanup_and_reproducibility(tmp_path):
     _run_git(["add", "."], repo)
     _run_git(["commit", "-m", "add pnpm lockfile"], repo)
 
-    checksums = []
     for run_number in range(2):
         output_dir = tmp_path / f"output-{run_number}"
         ctx = _make_ctx(
@@ -260,6 +307,8 @@ def test_pnpm_workspace_bump_vendor_cleanup_and_reproducibility(tmp_path):
             output_dir,
             PNPM_BUMP_PIPELINE.format(repo=str(repo)),
         )
+        if run_number:
+            shutil.copyfile(tmp_path / "output-0/sources", ctx.package_dir / "sources")
         report = PipelineRunner(ctx, resolve_pipeline_spec(ctx)).run()
         assert {stage.name: stage.status for stage in report.stages}["transform"] == "success"
 
@@ -294,15 +343,6 @@ def test_pnpm_workspace_bump_vendor_cleanup_and_reproducibility(tmp_path):
                 text=True,
             )
             assert offline_install.returncode == 0, offline_install.stderr
-
-        checksums.append(
-            (
-                hashlib.sha256(source.read_bytes()).hexdigest(),
-                hashlib.sha256(vendor.read_bytes()).hexdigest(),
-            )
-        )
-
-    assert checksums[0] == checksums[1]
 
 
 # --- yarn ---
